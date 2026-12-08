@@ -1,0 +1,47 @@
+# Drop into a consumer repo as .github/workflows/bug-sweep.yml once SWEEP_TOKEN is set
+# (see docs/BUG_SWEEP.md). Scheduled + manual autonomous bug hunt → shipyard's reusable
+# bug-sweep. Values below are the WORKED EXAMPLE for the app-one backend; edit per project.
+name: bug-sweep
+
+on:
+  schedule:
+    - cron: "17 9 * * 1"        # Mondays 09:17 UTC (off-the-hour to dodge cron congestion)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "report = file one issue (safe). fix = open scoped PRs."
+        type: choice
+        options: [report, fix]
+        default: report
+      paths:
+        description: "Path slice to focus the hunt"
+        type: string
+        default: "app-one/src/app_one"
+      max_prs:
+        description: "fix-mode PR cap"
+        type: string
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    uses: hwhh/shipyard/.github/workflows/bug-sweep.yml@main   # pin to @vN once tagged
+    secrets: inherit                                           # CLAUDE_CODE_OAUTH_TOKEN + SWEEP_TOKEN
+    with:
+      # Enroll this workflow in the isolated VM queue on ci-box-2.example.com.
+      # On a schedule run, github.event.inputs.* are empty → the literals below apply.
+      mode: ${{ github.event.inputs.mode || 'report' }}
+      paths: ${{ github.event.inputs.paths || 'app-one/src/app_one' }}
+      max_prs: ${{ github.event.inputs.max_prs || '3' }}
+      project_brief: |
+        app-one is a READ-ONLY trading advisor wired to a LIVE brokerage account. THE #1
+        INVARIANT: it never places/modifies/cancels orders or moves money — enforced by
+        assert_read_only (app-one/src/app_one/ingest/aggregation/base.py) and the Plaid
+        _guard (ingest/plaid/client.py). Anything that would weaken those guards is OUT OF
+        SCOPE for a fix — flag it, never touch it. Weight your hunt toward: financial /
+        valuation math, tenant isolation (owned tables MUST be read/written inside
+        tenant_session / tenant_scope — a bare session() on an owned table is a bug), data
+        ingest correctness, and the monitor/alert logic. The gate runs from app-one/
+        (uv run ruff/pyright/pytest).

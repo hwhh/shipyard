@@ -1,0 +1,12 @@
+[Unit]
+Description=Shipyard isolated release VM pool
+
+[Service]
+ExecStart=%h/.local/lib/shipyard-deploy-pool/ci-fresh-pool.py --deploy serve
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

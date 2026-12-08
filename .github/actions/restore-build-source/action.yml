@@ -1,0 +1,49 @@
+name: Restore prepared build source
+description: Materialize the exact peer commit from a private artifact in this workflow run.
+inputs:
+  artifact_id:
+    required: true
+    description: Artifact ID from the preparation job.
+  payload_sha256:
+    required: true
+    description: SHA-256 of source.bundle from the preparation job.
+  checkout_sha:
+    required: true
+    description: Resolved commit to verify before checkout.
+  tag:
+    required: false
+    default: ''
+    description: Exact version tag required by a Swift lock, if present.
+outputs:
+  bare_dir:
+    description: Verified local Git repository for a read-only package mirror.
+    value: ${{ steps.restore.outputs.bare_dir }}
+  checkout_dir:
+    description: Verified working tree for the contract or build.
+    value: ${{ steps.restore.outputs.checkout_dir }}
+runs:
+  using: composite
+  steps:
+    - id: location
+      shell: bash
+      env:
+        ARTIFACT_ID: ${{ inputs.artifact_id }}
+      run: |
+        set -euo pipefail
+        [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Expected a single artifact ID"; exit 1; }
+        echo "dir=$(mktemp -d "$RUNNER_TEMP/shipyard-build-source.XXXXXXXX")" >> "$GITHUB_OUTPUT"
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ inputs.artifact_id }}
+        path: ${{ steps.location.outputs.dir }}/download
+        merge-multiple: true
+    - id: restore
+      shell: bash
+      working-directory: ${{ steps.location.outputs.dir }}
+      env:
+        PAYLOAD_SHA256: ${{ inputs.payload_sha256 }}
+        CHECKOUT_SHA: ${{ inputs.checkout_sha }}
+        TAG: ${{ inputs.tag }}
+        GIT_CONFIG_GLOBAL: /dev/null
+        GIT_CONFIG_NOSYSTEM: '1'
+      run: python3 "$GITHUB_ACTION_PATH/restore.py"

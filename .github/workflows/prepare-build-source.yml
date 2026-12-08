@@ -1,0 +1,314 @@
+name: Prepare private build source
+
+on:
+  workflow_call:
+    inputs:
+      revision:
+        type: string
+        description: Pinned peer commit at the caller merge SHA, for the profiles that pin one.
+      version:
+        type: string
+        description: Exact locked package version at the caller merge SHA.
+      expected_merge_sha:
+        type: string
+        description: Pinned-xcode dispatch only. Exact caller merge commit checked out to read the pin.
+    outputs:
+      result:
+        description: Verified caller merge SHA, dependency-order metadata and selected checkout, as JSON.
+        value: ${{ jobs.prepare.outputs.result }}
+      artifact_id:
+        description: Same-run artifact ID when the caller needs source.
+        value: ${{ jobs.prepare.outputs.artifact_id }}
+      payload_sha256:
+        description: SHA-256 of the single source.bundle in the artifact.
+        value: ${{ jobs.prepare.outputs.payload_sha256 }}
+
+jobs:
+  prepare:
+    runs-on: [self-hosted, ci-fresh]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    outputs:
+      result: ${{ steps.source.outputs.result }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      payload_sha256: ${{ steps.source.outputs.payload_sha256 }}
+    steps:
+      - name: Resolve the current PR and its approved peer
+        id: source
+        shell: python3 -I {0}
+        env:
+          CURRENT_TOKEN: ${{ github.token }}
+          REVISION: ${{ inputs.revision }}
+          VERSION: ${{ inputs.version }}
+          EXPECTED_MERGE_SHA: ${{ inputs.expected_merge_sha }}
+          BUILD_SOURCE: ${{ vars.SHIPYARD_BUILD_SOURCE }}
+        run: |
+          import base64
+          import hashlib
+          import ipaddress
+          import json
+          import os
+          import re
+          import subprocess
+          import tempfile
+          from contextlib import contextmanager
+          from pathlib import Path
+          from urllib.parse import quote
+
+          env = os.environ
+          api = 'https://api.github.com'
+          caller = env['GITHUB_REPOSITORY']
+          native_token = env.pop('CURRENT_TOKEN')
+          request_token = env.pop('ACTIONS_ID_TOKEN_REQUEST_TOKEN', None)
+          event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text())
+          dispatch = env['GITHUB_EVENT_NAME'] == 'workflow_dispatch'
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          def sha(value):
+              require(isinstance(value, str) and re.fullmatch('[0-9a-f]{40}', value), 'Invalid commit SHA')
+              return value
+
+          def number(value):
+              value = str(value)
+              require(re.fullmatch('[1-9][0-9]*', value), 'Invalid pull request number')
+              return value
+
+          PROFILES = ('metadata', 'checkout', 'pinned-xcode', 'swift-lock', 'pinned-checkout')
+
+          def build_source():
+              # The caller repository variable SHIPYARD_BUILD_SOURCE: {"peer": "owner/name", "profile": "<profile>"}.
+              try:
+                  value = json.loads(env.get('BUILD_SOURCE', ''))
+              except ValueError:
+                  value = None
+              require(isinstance(value, dict) and set(value) == {'peer', 'profile'}
+                      and isinstance(value['peer'], str) and isinstance(value['profile'], str)
+                      and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]*/(?!\.{1,2}$)[\w.-]+', value['peer'], re.ASCII)
+                      and value['profile'] in PROFILES, 'Caller has no build source')
+              return value['peer'], value['profile']
+
+          def broker_url():
+              # This job runs in a ci-fresh guest, where the broker answers on the default gateway (the ci-fresh0 bridge).
+              # Read the kernel route table: Destination 00000000 with RTF_GATEWAY (0x2), Gateway as little-endian hex.
+              try:
+                  rows = Path(env.get('ROUTE_TABLE', '/proc/net/route')).read_text().splitlines()[1:]
+              except OSError:
+                  rows = []
+              gateways = set()
+              for row in rows:
+                  fields = row.split()
+                  if len(fields) >= 4 and fields[1] == '00000000' and re.fullmatch('[0-9A-Fa-f]{4}', fields[3]) and int(fields[3], 16) & 2:
+                      require(re.fullmatch('[0-9A-Fa-f]{8}', fields[2]), 'Invalid default gateway for the build source broker')
+                      gateways.add(fields[2].upper())
+              require(len(gateways) == 1, 'No default gateway for the build source broker')
+              gateway = ipaddress.IPv4Address(int(gateways.pop(), 16).to_bytes(4, 'little'))
+              return f'http://{gateway}:8787'
+
+          def request(url, token, method='GET', body=None):
+              # Pass authorization on stdin. Do not follow redirects or print response bodies.
+              require(isinstance(token, str) and re.fullmatch(r'[A-Za-z0-9._~+/-]+=*', token), 'Invalid credential')
+              args = ['curl', '-q', '--silent', '--max-time', '45', '--request', method,
+                      '--header', '@-', '--write-out', '\n%{http_code}']
+              if body is not None:
+                  args += ['--header', 'Content-Type: application/json', '--data-binary', json.dumps(body)]
+              response = subprocess.run(args + [url], input='Authorization: Bearer ' + token + '\n',
+                                        capture_output=True, text=True, check=False)
+              data, _, status = response.stdout.rpartition('\n')
+              require(response.returncode == 0 and status in ('200', '204'), f'{method} request failed (HTTP {status[-3:]})')
+              return json.loads(data) if data else None
+
+          @contextmanager
+          def peer_token(operation):
+              broker = broker_url()
+              url = env['ACTIONS_ID_TOKEN_REQUEST_URL']
+              oidc = request(url + ('&' if '?' in url else '?') + 'audience=shipyard%3Abuild-source',
+                             request_token)['value']
+              token = request(broker + '/build/token', oidc, 'POST',
+                              {'repository': peer, 'operation': operation})['token']
+              try:
+                  yield token
+              finally:
+                  request(api + '/installation/token', token, 'DELETE')
+
+          def get_pull(repo, pr_number, token):
+              pr = request(f'{api}/repos/{repo}/pulls/{pr_number}', token)
+              require(str(pr['number']) == pr_number and pr['base']['repo']['full_name'] == repo,
+                      'Unexpected pull request identity')
+              return pr
+
+          def dependency(body):
+              lines = [line.strip() for line in (body or '').splitlines() if line.lstrip().startswith('Depends-On:')]
+              if not lines:
+                  return '', ''
+              require(len(lines) == 1, 'Multiple Depends-On declarations')
+              match = re.fullmatch(r'Depends-On:\s*([\w.-]+/[\w.-]+)#([1-9][0-9]*)', lines[0], re.ASCII)
+              names = {name.lower(): name for name in (caller, peer)}
+              repo = names.get(match[1].lower()) if match else None
+              require(repo, 'Invalid or unapproved Depends-On')
+              return repo, match[2]
+
+          def caller_state():
+              pr = get_pull(caller, pr_number, native_token)
+              base, head = pr['base'], pr['head']
+              require(str(base['repo']['id']) == env['GITHUB_REPOSITORY_ID'], 'Unexpected base repository ID')
+              if pr['state'] == 'closed' and not dispatch:
+                  return None
+              require(pr['state'] == 'open' and head['repo'] and head['repo']['id'] == base['repo']['id']
+                      and head['repo']['full_name'] == caller, 'Caller PR must be open and from the same repository')
+              dep = dependency(pr['body'])
+              if dispatch:
+                  require(base['ref'] == 'main' and pr['mergeable'] is True, 'Xcode PR must be mergeable into main')
+                  require(sha(pr['merge_commit_sha']) == merge_sha, 'Caller merge commit moved')
+              else:
+                  # The event checkout stays valid when unrelated base commits regenerate GitHub's test merge.
+                  original = event['pull_request']
+                  require(original['head']['sha'] == sha(head['sha']) and original['base']['ref'] == base['ref'],
+                          'Stale caller PR')
+                  require(dependency(original['body']) == dep, 'Caller dependency changed')
+              return dep
+
+          def pull_metadata(repo, dep_number, token):
+              pr = get_pull(repo, dep_number, token)
+              require(pr['head']['repo'] and pr['head']['repo']['id'] == pr['base']['repo']['id']
+                      and pr['head']['repo']['full_name'] == repo, 'Unsupported dependency PR fork')
+              return dict(source='depends-on', repo=repo, number=dep_number, sha=sha(pr['head']['sha']),
+                          merged=pr['merged_at'] is not None)
+
+          def commit_metadata(token, revision):
+              if revision:
+                  commit = sha(request(f'{api}/repos/{peer}/git/commits/{revision}', token)['sha'])
+                  require(commit == revision, 'Peer commit differs from requested revision')
+                  return commit, revision
+              branch = request(f'{api}/repos/{peer}', token)['default_branch']
+              ref = 'refs/heads/' + branch
+              subprocess.run(['git', 'check-ref-format', ref], check=True, stdout=subprocess.DEVNULL)
+              data = request(f'{api}/repos/{peer}/git/ref/heads/{quote(branch, safe="/")}', token)
+              require(data['ref'] == ref and data['object']['type'] == 'commit', 'Unexpected default branch')
+              return sha(data['object']['sha']), ref
+
+          def bundle_source(root, token, ref, expected, tag):
+              bare = root / 'source.git'
+              # Bundle only Git objects and explicit refs from this depth-one fetch.
+              def git(*args):
+                  result = subprocess.run(['git', *args], cwd=root, text=True, capture_output=True)
+                  require(result.returncode == 0, 'Git source preparation failed')
+                  return result.stdout.strip()
+              git('init', '--bare', '--template=', '--initial-branch=source', str(bare))
+              config = root / 'auth.config'
+              auth = base64.b64encode(('x-access-token:' + token).encode()).decode()
+              config.write_text('[http "https://github.com/"]\n\textraHeader = Authorization: Basic ' + auth + '\n')
+              auth_args = ['-c', 'include.path=' + str(config), '-c', 'http.followRedirects=false']
+              remote = f'https://github.com/{peer}.git'
+              if tag:
+                  # SwiftPM accepts both 0.3.0 and v0.3.0. Preserve the actual tag object.
+                  candidates = ['refs/tags/' + tag, 'refs/tags/v' + tag]
+                  matches = git(*auth_args, 'ls-remote', '--refs', remote, *candidates).splitlines()
+                  require(len(matches) == 1, 'Missing or ambiguous version tag')
+                  ref = matches[0].split('\t')[-1]
+                  require(ref in candidates, 'Unexpected version tag')
+                  tag = ref.removeprefix('refs/tags/')
+              local_ref = ref if tag else 'refs/heads/source'
+              git('-C', str(bare), *auth_args, '-c', 'fetch.fsckObjects=true', 'fetch',
+                  '--quiet', '--no-tags', '--depth=1', '--no-write-fetch-head', remote, ref + ':' + local_ref)
+              config.unlink()
+              require(git('-C', str(bare), 'rev-parse', local_ref + '^{commit}') == expected,
+                      'Fetched Git ref differs from expected commit')
+              if tag:
+                  git('-C', str(bare), 'update-ref', 'refs/heads/source', expected)
+              require(git('-C', str(bare), 'rev-list', '--count', '--all') == '1', 'Unexpected Git history')
+              payload = root / 'source.bundle'
+              refs = ['refs/heads/source']
+              if tag:
+                  refs.append(local_ref)
+              git('-C', str(bare), 'bundle', 'create', str(payload), *refs)
+              digest = hashlib.sha256()
+              with payload.open('rb') as stream:
+                  for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                      digest.update(chunk)
+              return digest.hexdigest(), ref, tag
+
+          def prepare(root):
+              initial = caller_state()
+              if initial is None:
+                  return {'is_open': False}, ''
+              dep_repo, dep_number = initial
+              revision, tag = env['REVISION'], env['VERSION']
+              xcode, lock, pinned = (profile == name for name in ('pinned-xcode', 'swift-lock', 'pinned-checkout'))
+              checkout = dispatch or lock or pinned or profile == 'checkout'
+              if revision:
+                  require(xcode or lock or pinned, 'Unexpected revision input')
+                  require(not (dispatch and dep_repo == peer), 'Xcode dependency changed after reading the pin')
+                  sha(revision)
+              if lock or pinned or (xcode and dep_repo != peer and (dispatch or not dep_repo)):
+                  require(revision, 'Missing pinned peer revision')
+              if lock:
+                  require(re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', tag),
+                          'Expected a locked version tag')
+              else:
+                  require(not tag, 'Unexpected version tag')
+
+              metadata = {}
+              if dep_repo == caller:
+                  metadata = pull_metadata(caller, dep_number, native_token)
+              result = dict(is_open=True, caller_sha=merge_sha)
+              if metadata and not checkout:
+                  require(caller_state() == initial, 'Caller dependency changed')
+                  return {**result, **metadata}, ''
+
+              operation = 'checkout' if checkout else ('pull-metadata' if dep_repo else 'commit-metadata')
+              digest = ''
+              with peer_token(operation) as token:
+                  if dep_repo == peer:
+                      metadata = pull_metadata(peer, dep_number, token)
+                  if metadata and dep_repo == peer and not (lock or pinned):
+                      commit, ref = metadata['sha'], f'refs/pull/{dep_number}/head'
+                  else:
+                      commit, ref = commit_metadata(token, revision)
+                  if not metadata:
+                      # Caddy's lock selects the Swift input independently from its default context.
+                      if pinned:
+                          metadata = dict(source='', repo='', number='', sha='', merged=False)
+                      else:
+                          context = commit_metadata(token, '')[0] if lock else commit
+                          source = 'context-revision' if revision and not lock else 'context-repo'
+                          metadata = dict(source=source, repo=peer, number='', sha=context, merged=False)
+                  if checkout:
+                      digest, ref, tag = bundle_source(root, token, ref, commit, tag)
+                      result.update(checkout_repo=peer, checkout_sha=commit, ref=ref, tag=tag)
+                  if dep_repo == peer:
+                      require(pull_metadata(peer, dep_number, token) == metadata, 'Peer PR moved')
+              require(caller_state() == initial, 'Caller dependency changed')
+              return {**result, **metadata}, digest
+
+          peer, profile = build_source()
+          if dispatch:
+              require(profile == 'pinned-xcode' and env['GITHUB_REF'] == 'refs/heads/main', 'Unsupported dispatch')
+              pr_number = number(event['inputs']['pull_request'])
+              merge_sha = sha(env['EXPECTED_MERGE_SHA'])
+          else:
+              require(env['GITHUB_EVENT_NAME'] == 'pull_request' and not env['EXPECTED_MERGE_SHA'], 'Unsupported event')
+              pr_number = number(event['number'])
+              merge_sha = sha(env['GITHUB_SHA'])
+          with tempfile.TemporaryDirectory(dir=env['RUNNER_TEMP']) as tmp:
+              root = Path(tmp)
+              result, digest = prepare(root)
+              if digest:
+                  (root / 'source.bundle').rename(Path(env['RUNNER_TEMP']) / 'source.bundle')
+          with open(env['GITHUB_OUTPUT'], 'a') as output:
+              print('result=' + json.dumps(result, separators=(',', ':')), file=output)
+              print('payload_sha256=' + digest, file=output)
+      - name: Upload credential-free checkout
+        id: upload
+        if: ${{ steps.source.outputs.payload_sha256 != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-source-${{ github.repository_id }}-${{ github.event_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source.bundle
+          retention-days: 1
+          if-no-files-found: error

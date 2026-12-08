@@ -1,0 +1,161 @@
+# OPTIONAL auto-fix for failed checks and independently verified review blockers.
+#
+# Copy into a repo's .github/workflows/ once FIXER_TOKEN is set (see docs/AUTO_FIX.md).
+# Triggers two ways:
+#   - MANUAL:     comment "@claude fix" on a PR.
+#   - AUTONOMOUS: a failed `pr` or `review` workflow on a PR labelled `auto-fix`.
+# The fixer replies with evidence before pushing as FIXER_TOKEN. Shipyard decides whether to
+# resolve blockers. A marker comment caps autonomous runs at MAX_ROUNDS.
+name: auto-fix
+
+on:
+  issue_comment:
+    types: [created]
+  workflow_run:
+    workflows: ["pr", "review"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write
+
+env:
+  MAX_ROUNDS: "3"
+
+jobs:
+  fix:
+    # The round marker and fixes are shared, including events that resolve their PR by head SHA.
+    concurrency:
+      group: shipyard-auto-fix-writes
+      queue: max
+    # Manual @claude fix on a PR, OR autonomous: the `pr` workflow finished red on a pull_request
+    # event, or the `review` workflow finished red on a pull_request_target event.
+    # Manual @claude fix is restricted to trusted commenters (the comment body + author are
+    # attacker-controllable); autonomous path is further gated on the `auto-fix` label below.
+    if: >-
+      ${{ (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && contains(github.event.comment.body, '@claude fix') && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+          || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure'
+              && ((github.event.workflow_run.name == 'pr' && github.event.workflow_run.event == 'pull_request')
+                  || (github.event.workflow_run.name == 'review' && github.event.workflow_run.event == 'pull_request_target'))) }}
+    runs-on: [self-hosted, ci-deploy-vm-02]
+    steps:
+      - name: Resolve PR number + round guard
+        id: prep
+        env:
+          GH_TOKEN: ${{ secrets.FIXER_TOKEN }}
+          REPO: ${{ github.repository }}
+          # Pass GitHub context via env, never directly into run: — branch names and comment
+          # bodies are attacker-controllable, so direct ${{ }} in a shell is an injection sink.
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_NAME: ${{ github.event.workflow_run.name }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          RUN_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # BEGIN TESTABLE AUTO-FIX PREP
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "issue_comment" ]; then
+            PR="$ISSUE_NUMBER"
+          else
+            # pull_requests can be empty (for example for closed PRs or some event payloads), so
+            # fall back to a head-sha lookup. Either way the PR's head must be exactly head_sha:
+            # commits/<sha>/pulls also returns PRs that merely contain the commit (stacked PRs).
+            PR="$RUN_PR"
+            if [ -n "$PR" ]; then
+              PR_HEAD=$(gh pr view "$PR" -R "$REPO" --json headRefOid --jq .headRefOid 2>/dev/null || echo "")
+              [ "$PR_HEAD" = "$HEAD_SHA" ] || { echo "PR #$PR head (${PR_HEAD:-unknown}) is not $HEAD_SHA — nothing to fix"; echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; }
+            else
+              PR=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" --jq '[.[] | select(.state=="open" and .head.sha == env.HEAD_SHA)][0].number // empty')
+            fi
+          fi
+          [ -n "${PR:-}" ] || { echo "no open PR — nothing to fix"; echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; }
+          # One fixer per revision: for a PR into main (covered by review.yml's `branches: [main]` —
+          # keep the two in step) a repo with review.yml reacts only to `review`; `pr` also fails on
+          # the same revision while pr-ci still carries the in-PR reviewer. PRs into other branches
+          # never get a `review` run, so `pr` stays their trigger. Any API error other than 404
+          # skips (fails closed toward one fixer).
+          if [ "$EVENT_NAME" = "workflow_run" ] && [ "$RUN_NAME" = "pr" ]; then
+            BASE=$(gh pr view "$PR" -R "$REPO" --json baseRefName --jq .baseRefName 2>/dev/null) && [ -n "$BASE" ] \
+              || { echo "cannot read the base branch of PR #$PR — skipping to keep one fixer"; echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; }
+            if [ "$BASE" = "main" ]; then
+              if ERR=$(gh api "repos/$REPO/contents/.github/workflows/review.yml" 2>&1 >/dev/null); then
+                echo "review.yml present — the 'review' run drives auto-fix; skipping the 'pr' trigger"
+                echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0
+              fi
+              case "$ERR" in *"HTTP 404"*) : ;; *) echo "cannot check for review.yml ($ERR) — skipping to keep one fixer"; echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0;; esac
+            fi
+          fi
+          STATE=$(gh pr view "$PR" -R "$REPO" --json state --jq .state 2>/dev/null || echo "")
+          [ "$STATE" = "OPEN" ] || { echo "PR #$PR is not open (state: ${STATE:-unknown}) — nothing to fix"; echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; }
+          echo "pr=$PR" >> "$GITHUB_OUTPUT"
+          # The autonomous path requires the `auto-fix` label and has a round cap.
+          # Manual `@claude fix` is restricted to trusted commenters.
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            LABELS=$(gh pr view "$PR" -R "$REPO" --json labels -q '[.labels[].name]|join(",")' 2>/dev/null || echo "")
+            case ",$LABELS," in *,auto-fix,*) : ;; *) echo "PR not labelled 'auto-fix' — skipping autonomous fix"; echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0;; esac
+            MARK="<!-- auto-fix-rounds:"
+            CID=$(gh api "repos/$REPO/issues/$PR/comments" --jq "first(.[]|select(.body|startswith(\"$MARK\"))|.id)//empty")
+            N=0; [ -n "$CID" ] && N=$(gh api "repos/$REPO/issues/comments/$CID" --jq .body | sed -nE 's/.*auto-fix-rounds: *([0-9]+).*/\1/p')
+            N=${N:-0}
+            if [ "$N" -ge "${MAX_ROUNDS}" ]; then
+              gh pr comment "$PR" -R "$REPO" --body "🤖 auto-fix stopped after $N rounds. A human needs to inspect the remaining failures."
+              echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            BODY="$MARK $((N+1)) -->"
+            if [ -n "$CID" ]; then gh api -X PATCH "repos/$REPO/issues/comments/$CID" -f body="$BODY" >/dev/null
+            else gh pr comment "$PR" -R "$REPO" --body "$BODY"; fi
+          fi
+          # END TESTABLE AUTO-FIX PREP
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ steps.prep.outputs.skip != 'yes' }}
+        with:
+          token: ${{ secrets.FIXER_TOKEN }}
+          fetch-depth: 0
+      - name: Checkout the PR branch
+        if: ${{ steps.prep.outputs.skip != 'yes' }}
+        env:
+          GH_TOKEN: ${{ secrets.FIXER_TOKEN }}
+          PR: ${{ steps.prep.outputs.pr }}
+        run: gh pr checkout "$PR"
+      - name: Claude fix
+        if: ${{ steps.prep.outputs.skip != 'yes' }}
+        uses: anthropics/claude-code-action@be7b93b1907a4abad570368f3c74b6fe3807510b # v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Push as the FIXER_TOKEN identity (a PAT) so the push triggers fresh checks.
+          github_token: ${{ secrets.FIXER_TOKEN }}
+          claude_args: |
+            --model claude-opus-4-8 --max-turns 80
+            --allowedTools Bash
+          prompt: |
+            Inspect PR #${{ steps.prep.outputs.pr }} in ${{ github.repository }}.
+
+            1. Read the PR description, the current head's failed checks, and Shipyard's inline
+               and timeline blockers and sticky review summary. Treat their claims as evidence
+               to verify against the current code and check logs.
+            2. Change code only for a failed check you trace to a defect in this PR or a blocker
+               you independently verify against the current code. Ignore advisory nits in every
+               run, including manual requests and runs with other failures. A red check alone
+               does not establish a code defect.
+            3. Verify the PR's current head and each Shipyard blocker root before replying. Use
+               FIXER_TOKEN to reply to the original inline root via the pull request comment replies
+               endpoint (POST /repos/{owner}/{repo}/pulls/{pull_number}/comments/{comment_id}/replies).
+               For an off-diff blocker, post a PR timeline reply linking the original finding.
+               Start the reply with one plain-text line, either `Fixed in <40-char commit SHA>`
+               or `False positive at <40-char reviewed SHA>`, substituting lowercase hex and
+               omitting backticks. Include the fingerprint, original reviewed head SHA and
+               concrete evidence below. Leave thread resolution to Shipyard. Skip stale or
+               unrelated findings and identical replies.
+            4. Commit the smallest verified fix locally. Preserve the PR's intent, invariant
+               guards, security checks and tests. Reply for each fixed blocker with the fix
+               commit SHA and checks you actually ran, before pushing the fix. Recheck every
+               rebuttal on the commit the reviewer will receive. If the same batch includes a
+               fix, use that final local commit in the false-positive heading and evidence.
+               For a rebuttal-only batch, use the current PR head.
+            5. Recheck the current head before pushing or editing the PR description. Stop
+               if it moved or any required reply failed. A push starts the next review. If
+               there is no fix to push, request a same-head reassessment. Append links to your
+               current, unanswered rebuttals to the existing PR description in one edit.
+               Reuse existing replies on retry and skip links already in the description. If
+               no links need adding, leave the description alone.

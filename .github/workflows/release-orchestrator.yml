@@ -1,0 +1,193 @@
+name: release-orchestrator (reusable)
+
+# Fires after the automated reviewer merges a PR to main (a push to main). Detects
+# which surfaces changed and deploys only those. FULLY AUTOMATED — no human gate;
+# safety is enforced by automated rails instead: the invariant guard re-runs and
+# blocks all deploys, and the on-prem deploy ends in a health-check with auto-rollback.
+#
+# Mobile builds and landing deploys use the calling repository’s production environment.
+
+on:
+  workflow_call:
+    inputs:
+      paths_filters:
+        description: "dorny/paths-filter `filters` YAML block (keys: onprem, ios, android, landing)."
+        type: string
+        required: true
+      invariant_search_path: { type: string, default: "." }
+      invariant_must_exist:  { type: string, default: "" }
+      invariant_forbidden:   { type: string, default: "" }
+      control_runs_on:
+        description: "JSON runner-label array for the release detect and guard jobs."
+        type: string
+        default: '["self-hosted","ci-deploy-vm-02"]'
+      onprem_runs_on:  { type: string, default: '["self-hosted","onprem"]' }
+      # Optional GATE that runs BEFORE onprem_steps in the same job. Use it for checks that must
+      # pass before anything is swapped (e.g. schema-drift preflight, git pull). If it fails the
+      # deploy step is skipped (no swap) and the rollback is NOT run — nothing changed, so the
+      # already-running container keeps serving. Empty = no separate gate (back-compat).
+      onprem_preflight: { type: string, default: "" }
+      onprem_steps:    { type: string, default: "" }
+      onprem_rollback: { type: string, default: "" }
+      ios_runs_on:     { type: string, default: '["self-hosted","macos"]' }
+      ios_steps:       { type: string, default: "" }
+      ios_node_version: { type: string, default: "" }   # setup-node before install/eas build
+      ios_packager:     { type: string, default: "npm" }
+      # Android surface — mirrors iOS. EAS cloud build is triggered from the CI runner (the
+      # actual build runs on EAS servers). Submission stays a deliberate manual step
+      # (submit-android.yml), never per-merge.
+      android_runs_on:      { type: string, default: '["self-hosted","ci-deploy-vm-02"]' }
+      android_steps:        { type: string, default: "" }
+      android_node_version: { type: string, default: "" }
+      android_packager:     { type: string, default: "npm" }
+      landing_runs_on: { type: string, default: '["self-hosted","ci-deploy-vm-02"]' }
+      landing_steps:   { type: string, default: "" }
+      # Force a surface to deploy regardless of the path filter — set by a caller's
+      # workflow_dispatch so a deploy/build can be triggered without an app-code change.
+      force_onprem:    { type: boolean, default: false }
+      force_ios:       { type: boolean, default: false }
+      force_android:   { type: boolean, default: false }
+      force_landing:   { type: boolean, default: false }
+    secrets:
+      EXPO_TOKEN:            { required: false }
+      CLOUDFLARE_API_TOKEN:  { required: false }
+      CLOUDFLARE_ACCOUNT_ID: { required: false }
+      # GitHub Packages read token, for build steps that `npm ci` a private @scope dep.
+      # Mirrors pr-ci's gate wiring. Empty/absent on repos
+      # without the secret — harmless.
+      NODE_AUTH_TOKEN:       { required: false }
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  detect:
+    runs-on: ${{ fromJSON(inputs.control_runs_on) }}
+    outputs:
+      onprem:  ${{ steps.f.outputs.onprem == 'true' || inputs.force_onprem }}
+      ios:     ${{ steps.f.outputs.ios == 'true' || inputs.force_ios }}
+      android: ${{ steps.f.outputs.android == 'true' || inputs.force_android }}
+      landing: ${{ steps.f.outputs.landing == 'true' || inputs.force_landing }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Run the diff-based filter only where a diff exists (push/PR). On workflow_dispatch or
+      # repository_dispatch there's no base — skip it and let the force_* inputs decide.
+      - uses: dorny/paths-filter@7b450fff21473bca461d4b92ce414b9d0420d706 # v4
+        id: f
+        if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+        with:
+          filters: ${{ inputs.paths_filters }}
+
+  guard:
+    runs-on: ${{ fromJSON(inputs.control_runs_on) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The guard comes from the revision that defines this job, not a pin that outlives a repository swap.
+      - name: Refuse a caller path at .shipyard-self
+        run: |
+          [ ! -e .shipyard-self ] && [ ! -L .shipyard-self ] || { echo "::error::the caller tree has a .shipyard-self path, which the guard skips as Shipyard's checkout"; exit 1; }
+      - name: Check out the invoked Shipyard revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .shipyard-self
+          persist-credentials: false
+      - name: Verify the Shipyard checkout
+        env:
+          EXPECTED_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the job reports no workflow SHA"; exit 1; }
+          [ "$(git -C .shipyard-self rev-parse HEAD)" = "$EXPECTED_SHA" ] || { echo "::error::the Shipyard checkout is not at the invoked revision"; exit 1; }
+      - uses: ./.shipyard-self/.github/actions/invariant-guard
+        with:
+          search-path: ${{ inputs.invariant_search_path }}
+          must-exist: ${{ inputs.invariant_must_exist }}
+          forbidden: ${{ inputs.invariant_forbidden }}
+
+  deploy-onprem:
+    needs: [detect, guard]
+    if: ${{ needs.detect.outputs.onprem == 'true' && inputs.onprem_steps != '' }}
+    runs-on: ${{ fromJSON(inputs.onprem_runs_on) }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      # GATE: runs before the swap. If this fails, the Deploy step below is skipped (no
+      # container swap) and the rollback is NOT triggered — the old container keeps serving.
+      - name: Preflight gate (no swap yet — failure aborts before deploy)
+        if: ${{ inputs.onprem_preflight != '' }}
+        run: ${{ inputs.onprem_preflight }}
+      - name: Deploy (swaps the container; ends in a health-check that must pass)
+        id: deploy
+        run: ${{ inputs.onprem_steps }}
+      # Roll back ONLY when the swap step itself failed — never when the gate above blocked the
+      # deploy (nothing was swapped, so there is nothing to roll back, and a rollback there
+      # could needlessly recreate a healthy container).
+      - name: Auto-rollback on a failed swap
+        if: ${{ always() && steps.deploy.conclusion == 'failure' && inputs.onprem_rollback != '' }}
+        run: ${{ inputs.onprem_rollback }}
+
+  deploy-ios:
+    environment: production
+    needs: [detect, guard]
+    if: ${{ needs.detect.outputs.ios == 'true' && inputs.ios_steps != '' }}
+    runs-on: ${{ fromJSON(inputs.ios_runs_on) }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: ${{ inputs.ios_node_version != '' }}
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ inputs.ios_node_version }}
+      - uses: expo/expo-github-action@c7b66a9c327a43a8fa7c0158e7f30d6040d2481e # v8
+        with:
+          eas-version: latest
+          packager: ${{ inputs.ios_packager }}
+          token: ${{ secrets.EXPO_TOKEN }}
+      - name: Build + submit
+        env:
+          # The repo commits an .npmrc referencing ${NODE_AUTH_TOKEN}; mapping the
+          # inherited secret lets `npm ci` install private @scope deps.
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+        run: ${{ inputs.ios_steps }}
+
+  deploy-android:
+    environment: production
+    needs: [detect, guard]
+    if: ${{ needs.detect.outputs.android == 'true' && inputs.android_steps != '' }}
+    runs-on: ${{ fromJSON(inputs.android_runs_on) }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: ${{ inputs.android_node_version != '' }}
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ inputs.android_node_version }}
+      - uses: expo/expo-github-action@c7b66a9c327a43a8fa7c0158e7f30d6040d2481e # v8
+        with:
+          eas-version: latest
+          packager: ${{ inputs.android_packager }}
+          token: ${{ secrets.EXPO_TOKEN }}
+      - name: Build (android)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+        run: ${{ inputs.android_steps }}
+
+  deploy-landing:
+    environment: production
+    needs: [detect, guard]
+    if: ${{ needs.detect.outputs.landing == 'true' && inputs.landing_steps != '' }}
+    runs-on: ${{ fromJSON(inputs.landing_runs_on) }}
+    defaults:
+      run: { shell: bash }
+    env:
+      CLOUDFLARE_API_TOKEN:  ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build + deploy
+        run: ${{ inputs.landing_steps }}

@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+
+import json
+import os
+import sys
+from pathlib import Path
+
+
+state_dir = Path(os.environ["MOCK_GH_STATE"])
+COMPARE_PREFIX = "repos/hwhh/shipyard/compare/"
+
+
+def read_state(name):
+    return json.loads((state_dir / name).read_text())
+
+
+def read_optional_state(name, default):
+    path = state_dir / name
+    return json.loads(path.read_text()) if path.exists() else default
+
+
+def write_state(name, value):
+    (state_dir / name).write_text(json.dumps(value))
+
+
+def next_id(kind):
+    counters = read_state("counters.json")
+    counters[kind] += 1
+    write_state("counters.json", counters)
+    return counters[kind]
+
+
+args = sys.argv[1:]
+if not args or args.pop(0) != "api":
+    raise SystemExit("mock only supports gh api")
+
+method = "GET"
+endpoint = ""
+fields = {}
+i = 0
+while i < len(args):
+    arg = args[i]
+    if arg == "--paginate":
+        i += 1
+    elif arg == "-X":
+        method = args[i + 1]
+        i += 2
+    elif arg in ("-f", "-F"):
+        key, value = args[i + 1].split("=", 1)
+        if arg == "-F" and value.isdigit():
+            value = int(value)
+        fields[key] = value
+        i += 2
+    elif arg.startswith("-"):
+        raise SystemExit(f"unsupported mock gh argument: {arg}")
+    else:
+        endpoint = arg
+        i += 1
+
+if method != "GET" or endpoint == "graphql":
+    with (state_dir / "operations.jsonl").open("a") as operations:
+        operations.write(json.dumps({"method": method, "endpoint": endpoint, "fields": fields, "token": os.environ.get("GH_TOKEN")}) + "\n")
+
+if method == "GET" and endpoint == "user" and os.environ.get("GH_TOKEN") == "fixture-fixer":
+    result = {"id": 42, "type": "User"}
+elif method == "GET" and endpoint.startswith("repos/acme/demo/actions/"):
+    resource = endpoint.split("?", 1)[0].split("/actions/", 1)[1]
+    with (state_dir / "actions.log").open("a") as log:
+        log.write(endpoint + "\n")
+    result = read_state(resource.replace("/", "-") + ".json")
+elif method == "GET" and endpoint == "repos/acme/demo/pulls/7":
+    result = read_state("pr.json")
+elif method == "GET" and endpoint in ("repos/acme/demo/issues/7/comments", "repos/acme/demo/issues/7/comments?per_page=100"):
+    result = read_state("issues.json")
+elif method == "GET" and endpoint == "repos/acme/demo/pulls/7/comments?per_page=100":
+    result = read_state("reviews.json")
+elif method == "GET" and endpoint == "repos/acme/demo/pulls/7/reviews?per_page=100":
+    result = read_optional_state("submissions.json", [])
+elif method == "GET" and endpoint == "graphql":
+    query = fields.get("query", "")
+    resolved_threads = read_optional_state("resolved_threads.json", [])
+    if "ReviewThread(input" in query and os.environ.get("MOCK_FAIL_THREAD_MUTATION") == "1":
+        raise SystemExit("gh: Resource not accessible by integration")
+    if "unresolveReviewThread" in query:
+        thread_id = fields["threadId"]
+        resolved_threads = [item for item in resolved_threads if item != thread_id]
+        write_state("resolved_threads.json", resolved_threads)
+        result = {"data": {"unresolveReviewThread": {"thread": {"isResolved": False}}}}
+    elif "resolveReviewThread" in query:
+        thread_id = fields["threadId"]
+        if thread_id not in resolved_threads:
+            resolved_threads.append(thread_id)
+            write_state("resolved_threads.json", resolved_threads)
+        result = {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}
+    else:
+        threads = [
+            {
+                "id": f"PRRT_{comment['id']}",
+                "isResolved": f"PRRT_{comment['id']}" in resolved_threads,
+                "comments": {"nodes": [{"databaseId": comment["id"]}]},
+            }
+            for comment in read_state("reviews.json")
+        ]
+        result = {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "reviewThreads": {
+                            "nodes": threads,
+                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        }
+                    }
+                }
+            }
+        }
+elif method == "GET" and endpoint.startswith(COMPARE_PREFIX):
+    if not os.environ.get("GH_TOKEN"):
+        raise SystemExit("gh: To use GitHub CLI in automation, set the GH_TOKEN environment variable.")
+    key = endpoint[len(COMPARE_PREFIX):].split("?", 1)[0]
+    with (state_dir / "compares.log").open("a") as compares:
+        compares.write(key + "\n")
+    outcome = read_state("compare.json").get(key, {"error": "gh: Not Found (HTTP 404)"})
+    if "error" in outcome:
+        raise SystemExit(outcome["error"])
+    if "raw" in outcome:
+        print(outcome["raw"])
+        raise SystemExit(0)
+    result = {"status": outcome["status"], "ahead_by": 1, "behind_by": 0}
+elif method == "POST" and endpoint == "repos/acme/demo/issues/7/comments":
+    result = {"id": next_id("issue"), "user": {"login": "github-actions[bot]"}, "body": fields["body"]}
+    comments = read_state("issues.json")
+    comments.append(result)
+    write_state("issues.json", comments)
+elif method == "POST" and endpoint.startswith("repos/acme/demo/pulls/7/comments/") and endpoint.endswith("/replies"):
+    parent = int(endpoint.split("/")[-2])
+    if os.environ.get("MOCK_FAIL_REPLY_ID") == str(parent):
+        raise SystemExit("simulated reply publication failure")
+    comments = read_state("reviews.json")
+    if not any(comment["id"] == parent and not comment.get("in_reply_to_id") for comment in comments):
+        raise SystemExit("simulated invalid reply parent")
+    result = {"id": next_id("review"), "user": {"login": "github-actions[bot]"},
+              "in_reply_to_id": parent, "body": fields["body"], "created_at": "t", "updated_at": "t"}
+    comments.append(result)
+    write_state("reviews.json", comments)
+elif method == "POST" and endpoint == "repos/acme/demo/pulls/7/comments":
+    if os.environ.get("MOCK_FAIL_INLINE_POST") == "1":
+        raise SystemExit("simulated inline comment failure")
+    result = {
+        "id": next_id("review"),
+        "user": {"login": "github-actions[bot]"},
+        "body": fields["body"],
+        "commit_id": fields["commit_id"],
+        "path": fields["path"],
+        "line": fields["line"],
+        "side": fields["side"],
+    }
+    comments = read_state("reviews.json")
+    comments.append(result)
+    write_state("reviews.json", comments)
+elif endpoint.startswith("repos/acme/demo/issues/comments/"):
+    comment_id = int(endpoint.rsplit("/", 1)[1])
+    comments = read_state("issues.json")
+    if method == "PATCH":
+        result = next(comment for comment in comments if comment["id"] == comment_id)
+        result["body"] = fields["body"]
+    elif method == "DELETE":
+        result = {}
+        comments = [comment for comment in comments if comment["id"] != comment_id]
+    else:
+        raise SystemExit(f"unsupported issue comment method: {method}")
+    write_state("issues.json", comments)
+elif endpoint.startswith("repos/acme/demo/pulls/comments/"):
+    comment_id = int(endpoint.rsplit("/", 1)[1])
+    comments = read_state("reviews.json")
+    if method == "PATCH":
+        result = next(comment for comment in comments if comment["id"] == comment_id)
+        result["body"] = fields["body"]
+    elif method == "DELETE":
+        result = {}
+        comments = [comment for comment in comments if comment["id"] != comment_id]
+    else:
+        raise SystemExit(f"unsupported review comment method: {method}")
+    write_state("reviews.json", comments)
+else:
+    raise SystemExit(f"unsupported mock gh request: {method} {endpoint}")
+
+print(json.dumps(result))

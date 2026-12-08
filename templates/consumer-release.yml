@@ -1,0 +1,61 @@
+# Drop into a consumer repo as .github/workflows/release.yml
+# Thin caller → shipyard's reusable release-orchestrator. Fires on push to main (the
+# side effect of the auto-reviewer merging a PR). Values are the WORKED EXAMPLE for
+# app-one. The referenced ./deploy/*.sh scripts must exist in the consumer repo
+# (create them during wiring — see shipyard/docs/SETUP.md).
+name: release
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  release:
+    uses: hwhh/shipyard/.github/workflows/release-orchestrator.yml@main   # pin @vN once tagged
+    # The called jobs select production. Pass the names they consume, including environment-only secrets.
+    secrets:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+    with:
+      # Control jobs use isolated VMs on ci-box-2.example.com. Keep the production on-prem runner deploy-only.
+      paths_filters: |
+        onprem:
+          - 'app-one/**'
+          - 'dashboard/**'
+          - 'docker-compose.deploy.yml'
+          - 'Dockerfile.dashboard'
+        ios:
+          - 'mobile/**'
+        landing:
+          - 'landing/**'
+      invariant_search_path: "app-one/src/app_one"
+      invariant_must_exist: |
+        app-one/src/app_one/ingest/aggregation/base.py:::def assert_read_only
+        app-one/src/app_one/ingest/plaid/client.py:::def _guard
+      invariant_forbidden: |
+        \b(place_order|submit_order|cancel_order|place_equity_order|place_option_order|create_transfer)\b
+      onprem_runs_on: '["self-hosted","onprem"]'
+      onprem_steps: |
+        set -euo pipefail
+        cd $HOME/app-one
+        git pull && (cd dashboard && git pull)
+        ./deploy/pg_additive_preflight.sh        # additive ALTER TABLE for new columns BEFORE image swap
+        docker compose -f docker-compose.deploy.yml up -d --build
+        ./deploy/healthcheck.sh                  # container healthy + one real request; nonzero => rollback
+      onprem_rollback: |
+        set -euo pipefail
+        cd $HOME/app-one
+        docker compose -f docker-compose.deploy.yml up -d   # relaunch last-good image
+      ios_runs_on: '["self-hosted","macos"]'
+      ios_steps: |
+        set -euo pipefail
+        cd mobile
+        eas build --platform ios --profile production --non-interactive
+        eas submit -p ios --profile production --latest --non-interactive --no-wait
+      landing_runs_on: '["self-hosted","ci-deploy-vm-02"]'
+      landing_steps: |
+        set -euo pipefail
+        cd landing && npm ci && npm run build
+        npx wrangler pages deploy dist --project-name=landing-site

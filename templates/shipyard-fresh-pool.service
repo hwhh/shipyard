@@ -1,0 +1,12 @@
+[Unit]
+Description=Shipyard shared fresh review pool
+
+[Service]
+ExecStart=%h/.local/lib/shipyard-pool/ci-fresh-pool.py serve
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

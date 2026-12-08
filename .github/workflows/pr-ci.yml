@@ -1,0 +1,627 @@
+name: pr-ci (reusable)
+
+# Required PR checks: project gate + invariant guard + Semgrep. The automated review moved
+# to the reusable pr-review.yml, called by a consumer's `review.yml`. Called by a consumer repo's thin `.github/workflows/pr.yml`. Defaults to
+# disposable ci-fresh workers; a platform-specific gate can opt into `gate_runs_on` while
+# security jobs stay on `ci_runs_on`. All PR code is untrusted; never route it
+# onto a production runner.
+
+on:
+  workflow_call:
+    inputs:
+      gate_command:
+        description: "Shell command running the project gate (lint+types+tests). Empty = skip."
+        type: string
+        default: ""
+      working_directory:
+        type: string
+        default: "."
+      ci_runs_on:
+        description: "JSON runner-label array for metadata, invariant, UI, and Semgrep jobs."
+        type: string
+        default: '["self-hosted","ci-fresh"]'
+      gate_runs_on:
+        description: "Optional JSON runner-label array for the project gate and cross-repo contract. Empty inherits ci_runs_on for compatibility."
+        type: string
+        default: ""
+      review_runs_on:
+        description: "No-op, kept so existing callers still validate: the reviewer moved to pr-review.yml via the consumer's review.yml."
+        type: string
+        default: ""
+      node_version:
+        description: "If set, actions/setup-node installs this Node before the gate (e.g. 22.15.0). Empty = the runner's default Node."
+        type: string
+        default: ""
+      java_version:
+        description: "If set, actions/setup-java (temurin) installs this JDK before the gate (e.g. 21, 26)."
+        type: string
+        default: ""
+      semgrep_config:
+        type: string
+        default: "p/default"
+      invariant_search_path:
+        type: string
+        default: "."
+      invariant_must_exist:
+        description: "Newline list of 'path:::regex' that MUST match (guard fails if not)."
+        type: string
+        default: ""
+      invariant_forbidden:
+        description: "Newline list of regex that must NOT appear under the search path."
+        type: string
+        default: ""
+      review_prompt:
+        description: "No-op, kept so existing callers still validate: the reviewer moved to pr-review.yml via the consumer's review.yml."
+        type: string
+        default: ""
+      prepared_context:
+        description: "Opt in with toJSON(needs.prepare), including its job result and outputs, from a caller job using always()."
+        type: string
+        default: ""
+      gate_uses_prepared_source:
+        description: "The project gate needs the prepared checkout and local Git mirror. A cross_repo_contract_command requires these automatically."
+        type: boolean
+        default: false
+      context_repo:
+        description: "Optional owner/repo resolved as CROSS-REPO dependency context for the gate and contract command (e.g. the backend a client calls). Private peer repositories require prepared_context. The reviewer's own context_repo lives on review.yml."
+        type: string
+        default: ""
+      context_revision_command:
+        description: "Optional command that prints the exact 40-character context_repo commit pinned by the consumer. Depends-On overrides it. When set, resolving and checking out that revision is required."
+        type: string
+        default: ""
+      cross_repo_contract_command:
+        description: "Optional deterministic contract command. Uses the pinned context revision when context_revision_command is set, otherwise context_repo's exact default-branch SHA; an uncommented 'Depends-On: owner/repo#123' overrides both. Receives DEPENDENCY_DIR/REPO/SHA/PR."
+        type: string
+        default: ""
+      reject_floating_dependency_pins:
+        description: "Reject Swift Package.swift .branch(...) and XcodeGen project.yml branch: dependency pins."
+        type: boolean
+        default: true
+      ui_paths:
+        description: "Space/newline list of globs for UI source (e.g. 'src/**' for the dashboard, 'src/** app/**' for mobile). If a PR changes any matching file, the ui-evidence check REQUIRES before+after screenshots in the PR body. Empty = no UI gate (e.g. a backend repo)."
+        type: string
+        default: ""
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: "No-op, kept so existing callers still validate: the reviewer moved to pr-review.yml via the consumer's review.yml."
+        required: false
+      ANTHROPIC_API_KEY:
+        description: "No-op, kept so existing callers still validate: the reviewer moved to pr-review.yml via the consumer's review.yml."
+        required: false
+      SHIPYARD_APP_PRIVATE_KEY:
+        description: "Private key of the read-only Shipyard GitHub App (the variable SHIPYARD_APP_CLIENT_ID holds its client id). No-op, kept so existing callers still validate: the reviewer (and its pin-only detector) moved to pr-review.yml via the consumer's review.yml."
+        required: false
+      NODE_AUTH_TOKEN:
+        description: "GitHub Packages read token, for gates that `npm ci` a private @scope dep."
+        required: false
+      FIXER_TOKEN:
+        description: "User PAT with Pull requests R+W on this repo (the auto-fixer's token). No-op, kept so existing callers still validate: the reviewer moved to pr-review.yml via the consumer's review.yml."
+        required: false
+
+concurrency:
+  # Prepared callers cancel superseded runs before preparation. A late result must not cancel a newer build.
+  group: ${{ github.workflow }}-pr-${{ inputs.prepared_context != '' && format('run-{0}', github.run_id) || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  dependency-context:
+    # Old callers retain normal cancellation. Migrated callers must report a failed prep.
+    if: ${{ (always() && inputs.prepared_context != '') || success() }}
+    runs-on: ${{ fromJSON(inputs.ci_runs_on) }}
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      is_open: ${{ steps.prepared.outputs.is_open || steps.resolve.outputs.is_open }}
+      source: ${{ steps.prepared.outputs.source || steps.resolve.outputs.source }}
+      repo: ${{ steps.prepared.outputs.repo || steps.resolve.outputs.repo }}
+      number: ${{ steps.prepared.outputs.number || steps.resolve.outputs.number }}
+      sha: ${{ steps.prepared.outputs.sha || steps.resolve.outputs.sha }}
+      merged: ${{ steps.prepared.outputs.merged || steps.resolve.outputs.merged }}
+      error: ${{ steps.resolve.outputs.error }}
+      checkout_repo: ${{ steps.prepared.outputs.checkout_repo }}
+      checkout_sha: ${{ steps.prepared.outputs.checkout_sha }}
+      tag: ${{ steps.prepared.outputs.tag }}
+      artifact_id: ${{ steps.prepared.outputs.artifact_id }}
+      payload_sha256: ${{ steps.prepared.outputs.payload_sha256 }}
+    steps:
+      - name: Validate prepared dependency
+        id: prepared
+        if: ${{ inputs.prepared_context != '' || inputs.gate_uses_prepared_source }}
+        shell: python3 -I {0}
+        env:
+          PREPARED_CONTEXT: ${{ inputs.prepared_context }}
+          REQUIRE_CHECKOUT: ${{ toJSON(inputs.gate_uses_prepared_source || inputs.cross_repo_contract_command != '') }}
+          EXPECTED_REPO: ${{ inputs.context_repo }}
+          CURRENT_PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+
+          def require(condition, reason):
+              if not condition:
+                  raise SystemExit("::error::" + reason)
+
+          job = json.loads(os.environ["PREPARED_CONTEXT"])
+          require(job["result"] == "success", "Build source preparation did not succeed")
+          outputs = job["outputs"]
+          data = json.loads(outputs["result"])
+          artifact = outputs.get("artifact_id", "")
+          digest = outputs.get("payload_sha256", "")
+          endpoint = "repos/{}/pulls/{}".format(os.environ["GITHUB_REPOSITORY"], os.environ["CURRENT_PR"])
+          state = subprocess.check_output(["gh", "api", endpoint, "--jq", ".state"], text=True).strip()
+          require(state in ("open", "closed"), "Could not verify the PR state")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              if data["is_open"] is False:
+                  require(set(data) == {"is_open"}, "Unexpected closed-PR metadata")
+                  require(not artifact and not digest, "Unexpected closed-PR artifact")
+                  require(state == "closed", "Prepared closure disagrees with the current PR state")
+                  print("is_open=false", file=output)
+                  raise SystemExit(0)
+
+              require(data["is_open"] is True and data["caller_sha"] == os.environ["GITHUB_SHA"],
+                      "Preparation did not resolve this open PR revision")
+              source, repo, number, sha, merged = (data[k] for k in ("source", "repo", "number", "sha", "merged"))
+              repo_name = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+              commit = r"[0-9a-f]{40}"
+              expected = os.environ["EXPECTED_REPO"]
+              require(source in ("", "depends-on", "context-repo", "context-revision") and type(merged) is bool,
+                      "Invalid prepared dependency metadata")
+              if source:
+                  require(re.fullmatch(repo_name, repo) and re.fullmatch(commit, sha), "Invalid dependency repository or SHA")
+                  if expected:
+                      require(repo == expected or (source == "depends-on" and repo == os.environ["GITHUB_REPOSITORY"]),
+                              "Prepared dependency repository mismatch")
+              else:
+                  require(repo == sha == "", "Unexpected dependency metadata")
+              require(re.fullmatch(r"[1-9][0-9]*", number) if source == "depends-on" else number == "" and not merged,
+                      "Invalid dependency PR metadata")
+
+              checkout = any(k in data for k in ("checkout_repo", "checkout_sha", "ref", "tag"))
+              require(not expected or source or checkout, "Preparation returned no dependency for the requested repository")
+              if checkout:
+                  require(re.fullmatch(repo_name, data["checkout_repo"]) and (not expected or data["checkout_repo"] == expected),
+                          "Invalid prepared checkout repository")
+                  require(re.fullmatch(commit, data["checkout_sha"]) and isinstance(data["ref"], str) and data["ref"],
+                          "Invalid prepared checkout revision")
+                  require(data["tag"] == "" or re.fullmatch(r"v?(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", data["tag"]),
+                          "Invalid prepared checkout tag")
+                  require(re.fullmatch(r"[1-9][0-9]*", artifact) and re.fullmatch(r"[a-f0-9]{64}", digest),
+                          "Missing or invalid prepared artifact")
+              else:
+                  require(not artifact and not digest and os.environ["REQUIRE_CHECKOUT"] != "true",
+                          "Prepared checkout is missing or incomplete")
+
+              fields = dict(is_open="true", source=source, repo=repo, number=number, sha=sha, merged=str(merged).lower())
+              if checkout:
+                  fields.update(checkout_repo=data["checkout_repo"], checkout_sha=data["checkout_sha"], tag=data["tag"],
+                                artifact_id=artifact, payload_sha256=digest)
+              if state == "closed":
+                  fields = {"is_open": "false"}
+              for name, value in fields.items():
+                  print(f"{name}={value}", file=output)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+        if: ${{ inputs.prepared_context == '' && inputs.context_revision_command != '' && github.event.action != 'closed' }}
+      - name: Read pinned context revision
+        id: context-revision
+        if: ${{ inputs.prepared_context == '' && inputs.context_revision_command != '' && github.event.action != 'closed' }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          CONTEXT_REVISION_COMMAND: ${{ inputs.context_revision_command }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          dependency_count=$(printf '%s\n' "$PR_BODY" | grep -Ec '^[[:space:]]*Depends-On:' || true)
+          if [ "$dependency_count" -gt 0 ]; then
+            echo 'sha=' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          revision=$(bash -euo pipefail -c "$CONTEXT_REVISION_COMMAND")
+          if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::context_revision_command must print exactly one lowercase 40-character commit SHA"
+            exit 1
+          fi
+          printf 'sha=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+      - name: Resolve cross-repo dependency
+        id: resolve
+        if: ${{ inputs.prepared_context == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_REPO: ${{ github.repository }}
+          CURRENT_PR: ${{ github.event.pull_request.number }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          CONTEXT_REPO: ${{ inputs.context_repo }}
+          CONTEXT_REVISION: ${{ steps.context-revision.outputs.sha }}
+        run: |
+          set -euo pipefail
+          CONTEXT_REVISION=${CONTEXT_REVISION:-}
+          source=""; repo=""; number=""; sha=""; merged=false; error=""
+          current_state=$(gh api "repos/$CURRENT_REPO/pulls/$CURRENT_PR" --jq .state)
+          if [ "$current_state" != open ] && [ "$current_state" != closed ]; then
+            echo "::error::Could not verify the PR state"
+            exit 1
+          fi
+          if [ "$current_state" = closed ]; then
+            {
+              printf 'is_open=false\n'
+              printf 'source=\nrepo=\nnumber=\nsha=\nmerged=false\nerror=\n'
+            } >> "$GITHUB_OUTPUT"
+            echo "PR #$CURRENT_PR is $current_state; skipping its queued CI work"
+            exit 0
+          fi
+
+          dependency_count=$(printf '%s\n' "$PR_BODY" | grep -Ec '^[[:space:]]*Depends-On:' || true)
+
+          if [ "$dependency_count" -gt 1 ]; then
+            source=depends-on
+            error="multiple Depends-On lines; declare exactly one dependency"
+          elif [ "$dependency_count" -eq 1 ]; then
+            source=depends-on
+            dependency_ref=$(printf '%s\n' "$PR_BODY" | sed -nE 's/^[[:space:]]*Depends-On:[[:space:]]*(.*)[[:space:]]*$/\1/p' | head -n 1)
+            if [[ "$dependency_ref" =~ ^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)$ ]]; then
+              repo="${BASH_REMATCH[1]}"
+              number="${BASH_REMATCH[2]}"
+              if payload=$(gh api "repos/$repo/pulls/$number"); then
+                sha=$(printf '%s' "$payload" | jq -r '.head.sha // ""')
+                merged=$(printf '%s' "$payload" | jq -r 'if .merged_at == null then "false" else "true" end')
+                [ -n "$sha" ] || error="dependency PR $repo#$number has no head SHA"
+              else
+                error="could not read dependency PR $repo#$number with the current repository token"
+              fi
+            else
+              error="invalid Depends-On value; expected owner/repo#123"
+            fi
+          elif [ -n "$CONTEXT_REVISION" ] && [ -z "$CONTEXT_REPO" ]; then
+            source=context-revision
+            error="context_revision_command requires context_repo"
+          elif [ -n "$CONTEXT_REPO" ]; then
+            if [ -n "$CONTEXT_REVISION" ]; then
+              source=context-revision
+            else
+              source=context-repo
+            fi
+            repo="$CONTEXT_REPO"
+            if [[ ! "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+              error="invalid context_repo; expected owner/repo"
+            elif [ -n "$CONTEXT_REVISION" ]; then
+              if payload=$(gh api "repos/$repo/commits/$CONTEXT_REVISION"); then
+                sha=$(printf '%s' "$payload" | jq -r '.sha // ""')
+              fi
+              [ "$sha" = "$CONTEXT_REVISION" ] || error="could not resolve pinned context revision $CONTEXT_REVISION for $repo"
+            elif payload=$(gh api "repos/$repo"); then
+              default_branch=$(printf '%s' "$payload" | jq -r '.default_branch // ""')
+              if [ -n "$default_branch" ] && commit=$(gh api "repos/$repo/commits/$default_branch"); then
+                sha=$(printf '%s' "$commit" | jq -r '.sha // ""')
+              fi
+              [ -n "$sha" ] || error="could not resolve the default-branch SHA for $repo"
+            else
+              error="could not read context repo $repo with the current repository token"
+            fi
+          fi
+
+          {
+            printf 'is_open=true\n'
+            printf 'source=%s\n' "$source"
+            printf 'repo=%s\n' "$repo"
+            printf 'number=%s\n' "$number"
+            printf 'sha=%s\n' "$sha"
+            printf 'merged=%s\n' "$merged"
+            printf 'error=%s\n' "$error"
+          } >> "$GITHUB_OUTPUT"
+
+  gate:
+    needs: dependency-context
+    if: ${{ needs.dependency-context.outputs.is_open == 'true' && (inputs.gate_command != '' || inputs.cross_repo_contract_command != '') }}
+    runs-on: ${{ fromJSON(inputs.gate_runs_on != '' && inputs.gate_runs_on || inputs.ci_runs_on) }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      - name: Check out the invoked Shipyard revision
+        if: ${{ inputs.prepared_context != '' && (inputs.cross_repo_contract_command != '' || inputs.gate_uses_prepared_source) }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .shipyard-self
+          persist-credentials: false
+      - name: Verify the Shipyard checkout
+        if: ${{ inputs.prepared_context != '' && (inputs.cross_repo_contract_command != '' || inputs.gate_uses_prepared_source) }}
+        env:
+          EXPECTED_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the job reports no workflow SHA"; exit 1; }
+          [ "$(git -C .shipyard-self rev-parse HEAD)" = "$EXPECTED_SHA" ] || { echo "::error::the Shipyard checkout is not at the invoked revision"; exit 1; }
+      - name: Restore prepared contract or gate source
+        id: restore
+        if: ${{ inputs.prepared_context != '' && (inputs.cross_repo_contract_command != '' || inputs.gate_uses_prepared_source) }}
+        uses: ./.shipyard-self/.github/actions/restore-build-source
+        with:
+          artifact_id: ${{ needs.dependency-context.outputs.artifact_id }}
+          payload_sha256: ${{ needs.dependency-context.outputs.payload_sha256 }}
+          checkout_sha: ${{ needs.dependency-context.outputs.checkout_sha }}
+          tag: ${{ needs.dependency-context.outputs.tag }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out cross-repo contract context
+        if: ${{ inputs.prepared_context == '' && inputs.cross_repo_contract_command != '' }}
+        env:
+          DEPENDENCY_SOURCE: ${{ needs.dependency-context.outputs.source }}
+          DEPENDENCY_ERROR: ${{ needs.dependency-context.outputs.error }}
+          DEPENDENCY_REPO: ${{ needs.dependency-context.outputs.repo }}
+          DEPENDENCY_PR: ${{ needs.dependency-context.outputs.number }}
+          DEPENDENCY_SHA: ${{ needs.dependency-context.outputs.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -n "$DEPENDENCY_ERROR" ] || [ -z "$DEPENDENCY_REPO" ] || [ -z "$DEPENDENCY_SHA" ]; then
+            echo "::error::cross_repo_contract_command requires a resolvable context_repo or Depends-On: owner/repo#123 ($DEPENDENCY_ERROR)"
+            exit 1
+          fi
+          if [ "$DEPENDENCY_SOURCE" != context-repo ] \
+            && [ "$DEPENDENCY_SOURCE" != context-revision ] \
+            && [ "$DEPENDENCY_SOURCE" != depends-on ]; then
+            echo "::error::cross_repo_contract_command received unsupported dependency source '$DEPENDENCY_SOURCE'"
+            exit 1
+          fi
+          dependency_root=$(mktemp -d "$RUNNER_TEMP/shipyard-dependency.XXXXXXXX")
+          DEPENDENCY_DIR="$dependency_root/$(basename "$DEPENDENCY_REPO")"
+          ref="$DEPENDENCY_SHA"
+          [ "$DEPENDENCY_SOURCE" != depends-on ] || ref="refs/pull/$DEPENDENCY_PR/head"
+          shopt -s nocasematch
+          if [[ "$DEPENDENCY_REPO" == "$GITHUB_REPOSITORY" ]]; then
+            # The checkout keeps no credential, so the private-repo fetch passes the job token
+            # to this one command through the environment, never into git config or argv.
+            basic=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic" \
+              git fetch --depth 1 origin "$ref"
+            git worktree add --detach "$DEPENDENCY_DIR" FETCH_HEAD
+          else
+            git init -q "$DEPENDENCY_DIR"
+            git -C "$DEPENDENCY_DIR" remote add origin "https://github.com/${DEPENDENCY_REPO}.git"
+            # Public contracts fetch anonymously, in their own repo with global config ignored.
+            GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+              git -C "$DEPENDENCY_DIR" fetch --depth 1 origin "$ref"
+            git -C "$DEPENDENCY_DIR" -c advice.detachedHead=false checkout --detach FETCH_HEAD
+          fi
+          actual_sha=$(git -C "$DEPENDENCY_DIR" rev-parse HEAD)
+          if [ "$actual_sha" != "$DEPENDENCY_SHA" ]; then
+            echo "::error::dependency moved while resolving (expected $DEPENDENCY_SHA, fetched $actual_sha)"
+            exit 1
+          fi
+          echo "DEPENDENCY_DIR=$DEPENDENCY_DIR" >> "$GITHUB_ENV"
+          echo "checked out $DEPENDENCY_REPO${DEPENDENCY_PR:+#$DEPENDENCY_PR} at $DEPENDENCY_SHA"
+      - name: Set prepared source paths
+        if: ${{ steps.restore.outcome == 'success' }}
+        env:
+          DEPENDENCY_DIR: ${{ steps.restore.outputs.checkout_dir }}
+          DEPENDENCY_BARE_DIR: ${{ steps.restore.outputs.bare_dir }}
+        run: |
+          printf 'DEPENDENCY_DIR=%s\nDEPENDENCY_BARE_DIR=%s\n' "$DEPENDENCY_DIR" "$DEPENDENCY_BARE_DIR" >> "$GITHUB_ENV"
+      - if: ${{ inputs.node_version != '' }}
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ inputs.node_version }}
+      - if: ${{ inputs.java_version != '' }}
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java_version }}
+      - name: Run cross-repo contract
+        if: ${{ inputs.cross_repo_contract_command != '' }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          DEPENDENCY_REPO: ${{ needs.dependency-context.outputs.checkout_repo || needs.dependency-context.outputs.repo }}
+          DEPENDENCY_PR: ${{ needs.dependency-context.outputs.number }}
+          DEPENDENCY_SHA: ${{ needs.dependency-context.outputs.checkout_sha || needs.dependency-context.outputs.sha }}
+        run: ${{ inputs.cross_repo_contract_command }}
+      - name: Run project gate
+        if: ${{ inputs.gate_command != '' }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          # GitHub Packages auth for gates that install a private @scope dep.
+          # The repo commits an .npmrc referencing
+          # ${NODE_AUTH_TOKEN}; mapping the inherited secret here lets `npm ci`
+          # authenticate. Empty/absent on repos without the secret — harmless.
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+        run: ${{ inputs.gate_command }}
+
+  invariant-guard:
+    # Always runs (a fast grep); with no must-exist/forbidden inputs it trivially passes,
+    # so it stays a satisfied required check on every repo's ruleset.
+    needs: dependency-context
+    if: ${{ needs.dependency-context.outputs.is_open == 'true' }}
+    runs-on: ${{ fromJSON(inputs.ci_runs_on) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate cross-repo dependency order
+        env:
+          DEPENDENCY_SOURCE: ${{ needs.dependency-context.outputs.source }}
+          DEPENDENCY_ERROR: ${{ needs.dependency-context.outputs.error }}
+          DEPENDENCY_REPO: ${{ needs.dependency-context.outputs.repo }}
+          DEPENDENCY_PR: ${{ needs.dependency-context.outputs.number }}
+          DEPENDENCY_MERGED: ${{ needs.dependency-context.outputs.merged }}
+        run: |
+          set -euo pipefail
+          if [ "$DEPENDENCY_SOURCE" = depends-on ]; then
+            if [ -n "$DEPENDENCY_ERROR" ]; then
+              echo "::error::$DEPENDENCY_ERROR"
+              exit 1
+            fi
+            if [ "$DEPENDENCY_MERGED" != true ]; then
+              echo "::error::$DEPENDENCY_REPO#$DEPENDENCY_PR must merge first; rerun this PR after it merges"
+              exit 1
+            fi
+            echo "dependency order satisfied: $DEPENDENCY_REPO#$DEPENDENCY_PR is merged"
+          elif [ "$DEPENDENCY_SOURCE" = context-revision ] && [ -n "$DEPENDENCY_ERROR" ]; then
+            echo "::error::$DEPENDENCY_ERROR"
+            exit 1
+          elif [ "$DEPENDENCY_SOURCE" = context-repo ] && [ -n "$DEPENDENCY_ERROR" ]; then
+            echo "::warning::$DEPENDENCY_ERROR — review continues without cross-repo context"
+          fi
+      - name: Reject floating Swift dependency pins
+        if: ${{ inputs.reject_floating_dependency_pins }}
+        run: |
+          set -euo pipefail
+          found=0
+          while IFS= read -r -d '' manifest; do
+            case "$(basename "$manifest")" in
+              Package.swift)
+                if grep -nE '^[[:space:]]*([^/[:space:]].*)?\.package[[:space:]]*\(.*(branch[[:space:]]*:|\.branch[[:space:]]*\()|^[[:space:]]*\.branch[[:space:]]*\(' "$manifest"; then found=1; fi
+                ;;
+              project.yml|project.yaml)
+                if grep -qE '^[[:space:]]*packages:' "$manifest" \
+                  && grep -nE '^[[:space:]]*branch:[[:space:]]*[^#[:space:]]+' "$manifest"; then found=1; fi
+                ;;
+            esac
+          done < <(find . -type f \( -name Package.swift -o -name project.yml -o -name project.yaml \) -not -path './.git/*' -print0)
+          if [ "$found" -ne 0 ]; then
+            echo "::error::floating Swift dependency branch found; merge/tag the dependency and pin a version or exact revision"
+            exit 1
+          fi
+      # The guard comes from the revision that defines this job, not a pin that outlives a repository swap.
+      - name: Refuse a caller path at .shipyard-self
+        run: |
+          [ ! -e .shipyard-self ] && [ ! -L .shipyard-self ] || { echo "::error::the caller tree has a .shipyard-self path, which the guard skips as Shipyard's checkout"; exit 1; }
+      - name: Check out the invoked Shipyard revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .shipyard-self
+          persist-credentials: false
+      - name: Verify the Shipyard checkout
+        env:
+          EXPECTED_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the job reports no workflow SHA"; exit 1; }
+          [ "$(git -C .shipyard-self rev-parse HEAD)" = "$EXPECTED_SHA" ] || { echo "::error::the Shipyard checkout is not at the invoked revision"; exit 1; }
+      - uses: ./.shipyard-self/.github/actions/invariant-guard
+        with:
+          search-path: ${{ inputs.invariant_search_path }}
+          must-exist: ${{ inputs.invariant_must_exist }}
+          forbidden: ${{ inputs.invariant_forbidden }}
+
+  ui-evidence:
+    # ADVISORY, never blocking — the check always passes (exit 0). When a UI diff lacks
+    # before/after screenshots it posts a WARNING annotation as a visible nudge, but does
+    # NOT fail the build. Real enforcement lives in the iso-runtime / open-pr skills (the
+    # agent must capture before/after itself) and the reviewer. Do NOT put this in a repo's
+    # required-checks ruleset — it's a reminder, not a gate.
+    needs: dependency-context
+    if: ${{ needs.dependency-context.outputs.is_open == 'true' && inputs.ui_paths != '' }}
+    runs-on: ${{ fromJSON(inputs.ci_runs_on) }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: Nudge for before/after screenshots on UI changes (advisory)
+        env:
+          # PR body via env (never inlined into the script) so its content can't inject shell.
+          UI_PATHS: ${{ inputs.ui_paths }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          # BEGIN TESTABLE UI EVIDENCE
+          set -uo pipefail
+          # 0. No UI paths declared (e.g. a backend repo) → nothing to enforce.
+          if [ -z "$(printf '%s' "$UI_PATHS" | tr -d '[:space:]')" ]; then
+            echo "ui-evidence: no ui_paths configured — nothing to enforce."; exit 0
+          fi
+          # 1. Which files did this PR change? (both SHAs are present under fetch-depth 0)
+          CHANGED="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" 2>/dev/null || true)"
+          if [ -z "$CHANGED" ]; then
+            echo "ui-evidence: no diff resolved (base=$BASE_SHA head=$HEAD_SHA) — skipping."; exit 0
+          fi
+          # 2. Did any changed file match a UI glob? (* spans '/' inside [[ ]]; foo/** -> foo/*)
+          shopt -s extglob
+          ui_hit=""
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            for pat in $UI_PATHS; do
+              p="${pat%/\*\*}"; [ "$p" != "$pat" ] && p="$p/*"
+              # shellcheck disable=SC2053  # RHS unquoted on purpose: $p must glob-match the path
+              if [[ "$f" == $p ]]; then ui_hit="$f"; break 2; fi
+            done
+          done <<< "$CHANGED"
+          if [ -z "$ui_hit" ]; then
+            echo "ui-evidence: PR changes no UI files (ui_paths='$UI_PATHS') — nothing to enforce."; exit 0
+          fi
+          echo "ui-evidence: UI change detected (e.g. $ui_hit) — checking for before/after screenshots."
+          # 3. Look for before AND after screenshots (>=2 embedded image links) in the body.
+          imgs="$(printf '%s' "$PR_BODY" | { grep -oiE '!\[[^]]*\]\(https?://[^) ]+\)' || true; } | wc -l | tr -d ' ')"
+          has_before="$(printf '%s' "$PR_BODY" | grep -ciE '\bbefore\b' || true)"
+          has_after="$(printf '%s' "$PR_BODY" | grep -ciE '\bafter\b' || true)"
+          if [ "${imgs:-0}" -ge 2 ] && [ "${has_before:-0}" -ge 1 ] && [ "${has_after:-0}" -ge 1 ]; then
+            echo "ui-evidence: found $imgs embedded screenshot(s) + before/after labels — nice."; exit 0
+          fi
+          # ADVISORY only — warn, then PASS. The skills + reviewer carry the enforcement.
+          echo "::warning::ui-evidence (advisory): this UI change has no before/after screenshots. A UI change isn't done until you've run it in a fresh sim and proven it on screen — capture with iso_shot/iso_publish and embed both in the PR body. (Not blocking, but the reviewer will ask.)"
+          echo "------------------------------------------------------------------"
+          echo "Reminder — capture before/after in a FRESH isolated runtime (simctl/idb, no computer-use):"
+          echo "  iso_ios_up        # fresh headless simulator for THIS worktree"
+          echo "  iso_metro_up      # fresh dev server (mobile) — or your iso web server for the dashboard"
+          echo "  iso_shot before   # capture the pre-change screen"
+          echo "  # ...make the change visible..."
+          echo "  iso_shot after    # capture the post-change screen"
+          echo "  BEFORE=\$(iso_publish \"\$ISO_EVIDENCE/before.png\" before.png)"
+          echo "  AFTER=\$(iso_publish  \"\$ISO_EVIDENCE/after.png\"  after.png)"
+          echo "Then embed BOTH in the PR body under a Screenshots heading (they render inline):"
+          echo "  | Before | After |"
+          echo "  |---|---|"
+          echo "  | ![before](RAW_URL) | ![after](RAW_URL) |"
+          exit 0
+          # END TESTABLE UI EVIDENCE
+
+  semgrep:
+    needs: dependency-context
+    if: ${{ needs.dependency-context.outputs.is_open == 'true' }}
+    runs-on: ${{ fromJSON(inputs.ci_runs_on) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Semgrep CE scan (free, blocking on findings)
+        env:
+          SEMGREP_CONFIG: ${{ inputs.semgrep_config }}
+        run: |
+          # No Docker: single-use guests run without nesting. Prefer the pinned semgrep
+          # pre-baked into shipyard-fresh when its exact version matches; otherwise uv is
+          # checked against its sha256 and semgrep is installed from files published before
+          # --exclude-newer. --no-config keeps the PR's own uv settings out of the install.
+          set -euo pipefail
+          if [ -x /usr/local/bin/semgrep ] && [ "$(/usr/local/bin/semgrep --version 2>/dev/null || true)" = "1.173.0" ]; then
+            exec /usr/local/bin/semgrep scan --config "$SEMGREP_CONFIG" --error --metrics=off
+          fi
+          root=$(mktemp -d "${RUNNER_TEMP:?}/semgrep.XXXXXX")
+          curl --fail --location --silent --show-error \
+            https://github.com/astral-sh/uv/releases/download/0.13.6/uv-x86_64-unknown-linux-gnu.tar.gz \
+            --output "$root/uv.tar.gz"
+          printf '%s  %s\n' \
+            f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645 \
+            "$root/uv.tar.gz" | sha256sum --check
+          tar -xzf "$root/uv.tar.gz" -C "$root"
+          export UV_CACHE_DIR="$root/cache" UV_TOOL_DIR="$root/tools" UV_PYTHON_INSTALL_DIR="$root/python"
+          export UV_MANAGED_PYTHON=true HOME="$root/home"
+          mkdir -p "$HOME"
+          "$root/uv-x86_64-unknown-linux-gnu/uv" tool run --no-config --isolated \
+            --exclude-newer 2026-08-14T00:00:00Z --python 3.13 --from semgrep==1.173.0 \
+            semgrep scan --config "$SEMGREP_CONFIG" --error --metrics=off

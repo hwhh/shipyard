@@ -1,0 +1,656 @@
+[
+  {
+    "path": ".github/workflows/bug-sweep.yml",
+    "rule": "self-hosted",
+    "sha256": "1966476c36737fd64477ae967f47685d39c76c338b0e4a7420d712d4923423bb",
+    "reason": "reusable workflow runs-on label for consumer on-premises runner pools; names no host or account"
+  },
+  {
+    "path": ".github/workflows/pr-ci.yml",
+    "rule": "self-hosted",
+    "sha256": "00727fe46bba84e2911aebaeee082a788796fb49f63de12cb9945c7623f0f0a6",
+    "reason": "reusable workflow runs-on label for consumer on-premises runner pools; names no host or account"
+  },
+  {
+    "path": ".github/workflows/pr-review.yml",
+    "rule": "self-hosted",
+    "sha256": "1892071aaf6b00457688e1b5963832730c60431c8341a5a2f7161d633e7127a3",
+    "reason": "reusable workflow runs-on label for consumer on-premises runner pools; names no host or account"
+  },
+  {
+    "path": ".github/workflows/prepare-build-source.yml",
+    "rule": "self-hosted",
+    "sha256": "1892071aaf6b00457688e1b5963832730c60431c8341a5a2f7161d633e7127a3",
+    "reason": "reusable workflow runs-on label for consumer on-premises runner pools; names no host or account"
+  },
+  {
+    "path": ".github/workflows/release-orchestrator.yml",
+    "rule": "self-hosted",
+    "sha256": "1966476c36737fd64477ae967f47685d39c76c338b0e4a7420d712d4923423bb",
+    "reason": "reusable workflow runs-on label for consumer on-premises runner pools; names no host or account"
+  },
+  {
+    "path": ".github/workflows/release-orchestrator.yml",
+    "rule": "self-hosted",
+    "sha256": "4fe623cd93b8dd65202fb86229f049807fa4f9a9af8fcf9a86a497de9aa7e3f6",
+    "reason": "reusable workflow runs-on label for consumer on-premises runner pools; names no host or account"
+  },
+  {
+    "path": ".github/workflows/release-orchestrator.yml",
+    "rule": "self-hosted",
+    "sha256": "5d540732a29601c0f9ce364057a8822d6e57400363929bb097145fc7c301b291",
+    "reason": "reusable workflow runs-on label for consumer on-premises runner pools; names no host or account"
+  },
+  {
+    "path": ".github/workflows/release-orchestrator.yml",
+    "rule": "self-hosted",
+    "sha256": "6f99b0fc7cb78d807e0a106e5936b745b712e29876a33d4513a047a43f2a1334",
+    "reason": "reusable workflow runs-on label for consumer on-premises runner pools; names no host or account"
+  },
+  {
+    "path": ".github/workflows/release-orchestrator.yml",
+    "rule": "self-hosted",
+    "sha256": "9e80847049cb35039acec5c465fac8b71ce0a52464c6fdfe42fa539978deb161",
+    "reason": "reusable workflow runs-on label for consumer on-premises runner pools; names no host or account"
+  },
+  {
+    "path": ".github/workflows/submit-android.yml",
+    "rule": "self-hosted",
+    "sha256": "1966476c36737fd64477ae967f47685d39c76c338b0e4a7420d712d4923423bb",
+    "reason": "reusable workflow runs-on label for consumer on-premises runner pools; names no host or account"
+  },
+  {
+    "path": ".github/workflows/submit-ios.yml",
+    "rule": "self-hosted",
+    "sha256": "1966476c36737fd64477ae967f47685d39c76c338b0e4a7420d712d4923423bb",
+    "reason": "reusable workflow runs-on label for consumer on-premises runner pools; names no host or account"
+  },
+  {
+    "path": "cmd/ci-build-worker/recent_demand_test.go",
+    "rule": "self-hosted",
+    "sha256": "01c11dc80e9a26a30bcbc15f50f9a56aeac15ea8bb0330bfdd7f923554c602ca",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "cmd/ci-build-worker/review_webhook_test.go",
+    "rule": "self-hosted",
+    "sha256": "220af1936fb5a2e5713defbb54770fa07cc7b01b1bae2d16a2f7e3f3ffc298a3",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "cmd/ci-build-worker/worker_test.go",
+    "rule": "self-hosted",
+    "sha256": "5477b5deb4bad3543fe7ff4d7b4da26a0e86f904690aaa71e0b588b1eade206b",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "cmd/ci-build-worker/worker_test.go",
+    "rule": "self-hosted",
+    "sha256": "8780618c3c2c313fcee2a5b6c05a2c60626eb75d16220f602055fe3bd84206b2",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "cmd/ci-build-worker/worker_test.go",
+    "rule": "self-hosted",
+    "sha256": "f0bdf7dbb0dc1679a3cd4667d1d5f078ffcdc48bf9be9dffd83e8339d2ecf852",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "cmd/ci-build-worker/worker_test.go",
+    "rule": "self-hosted",
+    "sha256": "ffe3f44a615268acccff59c15b48670836de45e2f6b81b1ca54712005f997ad4",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "docs/ARCHITECTURE.md",
+    "rule": "self-hosted",
+    "sha256": "11512f5f14146ef7b3d8662773e8f9b440104e674d091ee6dc5c2c7444b021e8",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/ARCHITECTURE.md",
+    "rule": "self-hosted",
+    "sha256": "2c3a2f1f162847f602d78f1fa78b32e105497debe463cb4bd60996dbe786bb84",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/ARCHITECTURE.md",
+    "rule": "self-hosted",
+    "sha256": "a51e5c867ab172752f1a747a3936b97f3bb3b08a8313cb89182d718bf7c996ec",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/BUG_SWEEP.md",
+    "rule": "self-hosted",
+    "sha256": "111575ec8169f575b41809a1ec5e9563c57892a04d000f59cc8e08599becc01d",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/CONSUMER_ROLLOUT.md",
+    "rule": "self-hosted",
+    "sha256": "12d570c71aa0526ef72c91d1dd24e2bb49afe1f32fc3534fe6c7e5621aff9d3b",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/CONSUMER_ROLLOUT.md",
+    "rule": "self-hosted",
+    "sha256": "166586966adee67b17df52428f5c6ceaa3854d98969c292deaaaa87cc4e2e340",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/CONSUMER_ROLLOUT.md",
+    "rule": "self-hosted",
+    "sha256": "f2dd6371aa67f7b4ad062d532cb3a24bd79d6a8850299b6690c23bd877819e53",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/ONBOARDING.md",
+    "rule": "self-hosted",
+    "sha256": "9fe4204363589cde9b2e1cfc64fb8963ff8098cfbda9ba8eed4c49b1d26ea394",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/ONBOARDING.md",
+    "rule": "self-hosted",
+    "sha256": "a2b09aec3322c31172ce9a14f9ab36ed27ec4e24550388fe6753c4f37015ab75",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/ONBOARDING.md",
+    "rule": "self-hosted",
+    "sha256": "b507570c0bb7a00d0f4e4691a4738447971eb73037883242e2ce5471e05eff2a",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/ONBOARDING.md",
+    "rule": "self-hosted",
+    "sha256": "bab07568765d776f46f4da1864352bb5a1e1a63a236d5eec9f95be240609d05f",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/ONBOARDING.md",
+    "rule": "self-hosted",
+    "sha256": "f2fccdb1b7d73f129d59ea173d0057dbb45a039f04ecbf93cf900920d71ae933",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/SELF_HOSTED_RUNNERS.md",
+    "rule": "self-hosted",
+    "sha256": "067438e7052539b66d489f63fd76708886fb2de1b6dd7695725073403ab00492",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/SELF_HOSTED_RUNNERS.md",
+    "rule": "self-hosted",
+    "sha256": "084cacabab04c2cbafc8d5d31051bf354babc481de050ee6a9e4fefd649b9d5d",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/SELF_HOSTED_RUNNERS.md",
+    "rule": "self-hosted",
+    "sha256": "1d4f22c77b634a9b968d02c15ec8ad37812d0a65bb6432ad2e68755c769d77c4",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/SELF_HOSTED_RUNNERS.md",
+    "rule": "self-hosted",
+    "sha256": "2191c2e7e3ee313d7042d8a6aa0ffe03a0debb24b62168ed4b8a17663f7c3fa2",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/SELF_HOSTED_RUNNERS.md",
+    "rule": "self-hosted",
+    "sha256": "5162512b2a15ea669fe2f5f8ac9474c36dfdc5de5e0f3d1a552ef498262290af",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/SELF_HOSTED_RUNNERS.md",
+    "rule": "self-hosted",
+    "sha256": "5511705af7159dbb354857fca546e9e36ec133e72d35b8680ae3e9a79a2c1573",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/SELF_HOSTED_RUNNERS.md",
+    "rule": "self-hosted",
+    "sha256": "615f07942fe3956be5bbb0c689d0d6415303f6da9280d9a7bd9d3c8a5b921c72",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/SELF_HOSTED_RUNNERS.md",
+    "rule": "self-hosted",
+    "sha256": "671d0d60c4037e9c88fcdcd2db80c6d2772a09af1b12a364b7cc8a0172a07b20",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/SELF_HOSTED_RUNNERS.md",
+    "rule": "self-hosted",
+    "sha256": "751e17f63d15745ac0d4e62f859d0419b913dcc3d6125894494b21c1fe02e29b",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/SELF_HOSTED_RUNNERS.md",
+    "rule": "self-hosted",
+    "sha256": "8929f349f353338b8fc39d91e26c7e53433c488ba5bbe0eb0aaccdd5e549de75",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/SELF_HOSTED_RUNNERS.md",
+    "rule": "self-hosted",
+    "sha256": "9fe6543044e8f6eb2b887153d272844b2080150c2edaab6ed7669e692f016884",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/SELF_HOSTED_RUNNERS.md",
+    "rule": "self-hosted",
+    "sha256": "c363f64df5dc3ad0c2c36db92ef3a51570a479e8bf9f78e21119639111e66e72",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/SELF_HOSTED_RUNNERS.md",
+    "rule": "self-hosted",
+    "sha256": "c7b6aea4e8688b729b56430afd6fe2bf699d3ebdd2a805d424379f587e2b3899",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "docs/SELF_HOSTED_RUNNERS.md",
+    "rule": "self-hosted",
+    "sha256": "cd3a27a4d2eda4cefd5cc8cd93be1173f6185f36c073054f3f7470f9ad43a0fc",
+    "reason": "product documentation: Shipyard is tooling for on-premises GitHub Actions runners; the line names the runner kind, no host, address or account"
+  },
+  {
+    "path": "scripts/bootstrap-project.sh",
+    "rule": "self-hosted",
+    "sha256": "022eddad9dea69b83072bf1ec88a12fc8b4bf39012edc96760fa56bc1c724006",
+    "reason": "product code or template that targets on-premises GitHub Actions runners; names no host, address or account"
+  },
+  {
+    "path": "scripts/bootstrap-project.sh",
+    "rule": "self-hosted",
+    "sha256": "2caaab27c3a9a4521cde3a4b4e26997fd073909128304ddb1112ccbd2658516f",
+    "reason": "product code or template that targets on-premises GitHub Actions runners; names no host, address or account"
+  },
+  {
+    "path": "scripts/bootstrap-project.sh",
+    "rule": "self-hosted",
+    "sha256": "68138c50bb83a5b2790d6f116ad1318b4cc3de3e1d887937251c5ae7d1d95a08",
+    "reason": "product code or template that targets on-premises GitHub Actions runners; names no host, address or account"
+  },
+  {
+    "path": "scripts/bootstrap-project.sh",
+    "rule": "self-hosted",
+    "sha256": "7c77b914d990be7dd0ff1839dddc8ef858689b5c9d289feadec0335f67b5bb6e",
+    "reason": "product code or template that targets on-premises GitHub Actions runners; names no host, address or account"
+  },
+  {
+    "path": "scripts/bootstrap-project.sh",
+    "rule": "self-hosted",
+    "sha256": "aff586b277075f5df5a7f791903df9665b474e8ceabdaa9b1f74f5ed0ac61857",
+    "reason": "product code or template that targets on-premises GitHub Actions runners; names no host, address or account"
+  },
+  {
+    "path": "scripts/bootstrap-project.sh",
+    "rule": "self-hosted",
+    "sha256": "d33fec7f0dea02557eab2ee0f2114270027053347c29706fb6a4c47843a19bf5",
+    "reason": "product code or template that targets on-premises GitHub Actions runners; names no host, address or account"
+  },
+  {
+    "path": "scripts/ci-fresh-job.sh",
+    "rule": "self-hosted",
+    "sha256": "06e757268c86ebd6f51ac1b4712cf5cf25c140414affbe64b1eae4715574b30d",
+    "reason": "product code or template that targets on-premises GitHub Actions runners; names no host, address or account"
+  },
+  {
+    "path": "scripts/publish_gate.py",
+    "rule": "self-hosted",
+    "sha256": "9fd8e234acca1316b8b9ba1a8a7b7878bf07bf2595a70819f373da12deee136b",
+    "reason": "the vendored publication gate's own docstring describing the runner label it detects"
+  },
+  {
+    "path": "scripts/publish_gate.py",
+    "rule": "token",
+    "sha256": "d5a387754c6ffaba19b2ad68cc136a98489944b2db0f9146a5846532e31f6daa",
+    "reason": "the vendored publication gate's own token-detection regex, not a token"
+  },
+  {
+    "path": "scripts/register-runner.sh",
+    "rule": "self-hosted",
+    "sha256": "2b41072e2c8c18affa436d214c55e72e6d54faa6f867e9540b69d9cfd0269030",
+    "reason": "product code or template that targets on-premises GitHub Actions runners; names no host, address or account"
+  },
+  {
+    "path": "scripts/rollout-consumers.sh",
+    "rule": "self-hosted",
+    "sha256": "25b38e909c6e898defa1120114fd2d4ea9549fdc63fe61d61f43fdf5283e65fe",
+    "reason": "product code or template that targets on-premises GitHub Actions runners; names no host, address or account"
+  },
+  {
+    "path": "scripts/rollout-consumers.sh",
+    "rule": "self-hosted",
+    "sha256": "4f3111f3b5010a21a5220083c00952d245a8fd2018adca35ce59500f493bcf5a",
+    "reason": "product code or template that targets on-premises GitHub Actions runners; names no host, address or account"
+  },
+  {
+    "path": "scripts/setup-review-environment.sh",
+    "rule": "email",
+    "sha256": "0910160d31fa4433f455070502f19cee9f99078ae996c19dc40485ea6046e9fd",
+    "reason": "the public GitHub SSH remote prefix, not a personal address"
+  },
+  {
+    "path": "scripts/setup-review-environment.sh",
+    "rule": "email",
+    "sha256": "68842b8d96b16b95ff4e9d4f67ce7de303501b48e09351ab91b36d11e7aed3d4",
+    "reason": "the public GitHub SSH remote prefix, not a personal address"
+  },
+  {
+    "path": "templates/auto-fix.yml",
+    "rule": "self-hosted",
+    "sha256": "7c77b914d990be7dd0ff1839dddc8ef858689b5c9d289feadec0335f67b5bb6e",
+    "reason": "product code or template that targets on-premises GitHub Actions runners; names no host, address or account"
+  },
+  {
+    "path": "templates/consumer-release.yml",
+    "rule": "self-hosted",
+    "sha256": "51501e458c3835cc9a68d49ceb887613edde8bd8d8d7baca2776e55bdea2a6ba",
+    "reason": "product code or template that targets on-premises GitHub Actions runners; names no host, address or account"
+  },
+  {
+    "path": "templates/consumer-release.yml",
+    "rule": "self-hosted",
+    "sha256": "6a639b377e1d1ef62835cd721c1d46808c0bc9df72ae132b54d455af490bf263",
+    "reason": "product code or template that targets on-premises GitHub Actions runners; names no host, address or account"
+  },
+  {
+    "path": "templates/consumer-release.yml",
+    "rule": "self-hosted",
+    "sha256": "d0640ed96a6f502fe363239eff79963f476ef1facfcd2237466df4de6ceaa8cc",
+    "reason": "product code or template that targets on-premises GitHub Actions runners; names no host, address or account"
+  },
+  {
+    "path": "templates/notify-local.yml",
+    "rule": "self-hosted",
+    "sha256": "54c67c59ea8fd58cb4692f39a2948a147caf4a2987fce9524ab2c72c24f1e91d",
+    "reason": "product code or template that targets on-premises GitHub Actions runners; names no host, address or account"
+  },
+  {
+    "path": "templates/shipyard-review-webhook.service",
+    "rule": "home-path",
+    "sha256": "63873335b23dc5615cd29c6911512e8daaf071c4561b59f43d42a5be6c75db47",
+    "reason": "documented install recipe for the operator box; a generic admin account name, not personal data"
+  },
+  {
+    "path": "tests/ci-fresh-job.sh",
+    "rule": "self-hosted",
+    "sha256": "077a5b9088aa64f7b5710ed786a066001388443cfc8be924be318e0a8cc550dc",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/ci-fresh-pool.sh",
+    "rule": "self-hosted",
+    "sha256": "13a82b4bb5dfbf4834413d910c6d0976c6feb5a24313f40431eea14435997eec",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/ci-shape.sh",
+    "rule": "self-hosted",
+    "sha256": "71190355bdb7313edb1f70fd57b8e0279c5220efe38e764b6ff88e1e00c75167",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/consumer-rollout.sh",
+    "rule": "self-hosted",
+    "sha256": "1892071aaf6b00457688e1b5963832730c60431c8341a5a2f7161d633e7127a3",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/consumer-rollout.sh",
+    "rule": "self-hosted",
+    "sha256": "592add5f79b1d98659823cf2bd4ec51d63835844536b3f7752caa4400291e659",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/consumer-rollout.sh",
+    "rule": "self-hosted",
+    "sha256": "87569acfe3b5bb5aa00ce7662fb56d84f37bea89974a65eb12dc5c852b2d58a3",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/fixtures/build-source-preparation.py",
+    "rule": "self-hosted",
+    "sha256": "600293bf6df8a6683f229656c9b19024b19cc5229ed5d2acaa77b27ba50a4c6e",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/pr-ci-runner-routing.sh",
+    "rule": "self-hosted",
+    "sha256": "0c481ae48030f2a1f3c99c9f69a8daa7429d75c1cc1d575d45aa19fdf1c98c43",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/pr-ci-runner-routing.sh",
+    "rule": "self-hosted",
+    "sha256": "1520ca6ab3f1d0cf8f82ffd0a4f3da3ce1c7cb4d6f6da7c65c032e8dd2b3a7ed",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/pr-ci-runner-routing.sh",
+    "rule": "self-hosted",
+    "sha256": "3af4a5fc5de8ab7605bddfb82b4c5e73d114956e6ad850522d0a51bbbe7e042c",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/pr-ci-runner-routing.sh",
+    "rule": "self-hosted",
+    "sha256": "53a4225fcdb4db97001e22af08ef074105fb015ba52a0f4a3559fd72cd66b948",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/pr-ci-runner-routing.sh",
+    "rule": "self-hosted",
+    "sha256": "829399ebdc448fdc1d0b527de15043f1aac65c573bae9dff4598fffa0c994fe4",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/pr-ci-runner-routing.sh",
+    "rule": "self-hosted",
+    "sha256": "de6f64dfd6c5ff60bf6ccf78cbcc1db875549a712316fe6ad185780ada4bc942",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/pr-ci-runner-routing.sh",
+    "rule": "self-hosted",
+    "sha256": "f4a66be15c0a2a2d77badc629cb9881337656ed86acceb371676c943ea891a50",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/pr-review-shape.sh",
+    "rule": "self-hosted",
+    "sha256": "1a4530e0f58ad8a5e71d1d2e73b5ac70fad93520cc21a7cdabe9155ccc8944af",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/pr-review-shape.sh",
+    "rule": "self-hosted",
+    "sha256": "f961d1dc8ee465e208f55caa67fd43cf2f33be173c972f9275f792079ef5b612",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/review-gate-mutations.sh",
+    "rule": "self-hosted",
+    "sha256": "65f8cab7f303b1c4bada8c769b30fc86c085b4aded1229571d8ce68a27c686f2",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/review-gate-mutations.sh",
+    "rule": "self-hosted",
+    "sha256": "73d12d914bb025188622d36cd2cd09616d20e9725df29de0e8af619aa5b59961",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/review-gate-mutations.sh",
+    "rule": "self-hosted",
+    "sha256": "b9ff69565a9c32075b7da6f7e6e36666338a515cf35f7637bfc5a871cd765178",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "032681ee4550de611662cb53dd9cd7e45baef37d04da0667e8115a23e99cbba6",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "0765c49155750908bcc03d60454b6bfe054cce899262d417b9c84454808821ea",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "091110fb2d94ab6bf82befcf1ef9a997f5f261cf157c98ce64bcf6dfe74f04a7",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "1014615e11b490066cb455ade8e581d23dbf20225267deca225288fae5eb50d6",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "15a53e208e6f25c2b14d33c2f8660db02c9ead5ae72f2024eb4ccc1566057d52",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "16239415ed177d87e3429a581ebe2bc9eb8dc26c5070fca46d70aba4e7c4f64d",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "2209cd5771e3d6e8875a45617791d5981cf3b2a950f5aee59358c2082d4b1e4b",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "329bf8c58be3619a748d543dc2dfcacd508d30046264480d8dd420f9488e3051",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "3abfe1af56bb778cc0750123472c9b49a49bd0bd497c2e800c72bdd4c3af114e",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "42fc11ce54c6e5c5819e0c9b77fd3b5a78eef0698254a60b3a2c578d3a824365",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "4fde6667e54d6d1cfcb2f97c59698c025016c84f839e842934ad8700972d7f79",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "5c595ab26ca4b7a4594241b2b4adca370146d455765dbfc9fbea4bede822c9db",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "617ad930187ab0f028c619467570cf07713bad5bf4e17dc6f832f2c20e580657",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "667fed2f971376cce3d3512d778aba68f47d2a26a531f105da6239e8200bfbfd",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "9065bfcc370f426062721df289a26c60a94b7b33a1bf6deef55f6a217b677f1d",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "99b209dc172e2a720f4a99be37ffa582971d4709e6580906b99bc929a382a843",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "a5bfdb19175b2b04997ccde788ff12e827d910d3f29591cb7169be6d4eea0369",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "b7f168f87da5afabbd5ba8f9d3c7fa181c2cfa3615695f1b676b040856884f0c",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "b8e4166e91c6a9f9fd8e4f30b8c581182481ff4b523e3caf32319cb8886230e9",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "bdeb3fb71f4a5cb8765f77268876a48215a7650d4ffa550d67dc884be12ebfda",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "d31bebd4d75b1439984e7f39feb6f39be38bc260abd57ae3287d791f7b837225",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "d3d4b44595b23d90f320f8024f57eb2e96a441aec279d1d5260ce1413140ec08",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "f07e5fb77fdc6002c85787e79052acb9d743bcc1a59941f710e38c7df1680845",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "f82e5f504c74419e78f55135c542eb2525ef80611067a4bff05e899241b472e5",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/runner-labels.sh",
+    "rule": "self-hosted",
+    "sha256": "fec857bf892ca4cd74b468f82d848e51941040bb12dbdef439e471c938a3755e",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  },
+  {
+    "path": "tests/setup-review-environment.sh",
+    "rule": "email",
+    "sha256": "aad07ca7809c3162763731fb0005b4bde4d5812bf68ae5d259c40045676daf66",
+    "reason": "the public GitHub SSH remote prefix, not a personal address"
+  },
+  {
+    "path": "tests/test-register-runner.sh",
+    "rule": "self-hosted",
+    "sha256": "a782e174984f54589a9af0ef093f664f136554171b8186e5ec0fd4bfe944ded8",
+    "reason": "test fixture or assertion about on-premises runner labels; synthetic data only"
+  }
+]

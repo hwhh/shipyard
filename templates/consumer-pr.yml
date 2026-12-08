@@ -1,0 +1,56 @@
+# Drop into a consumer repo as .github/workflows/pr.yml
+# Thin caller → shipyard's reusable pr-ci. Values below are the WORKED EXAMPLE for
+# app-one; edit them for each project. Confirm the gate command matches the repo's
+# real toolchain before enabling (app-one: uv + Docker-for-testcontainers).
+name: pr
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, closed]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+  id-token: write
+
+jobs:
+  ci:
+    uses: hwhh/shipyard/.github/workflows/pr-ci.yml@main   # pin to @vN once tagged
+    secrets: inherit                                       # forwards CLAUDE_CODE_OAUTH_TOKEN
+    with:
+      # ci_runs_on routes metadata, invariant, UI, Semgrep, and Claude jobs. Leave it unset: the
+      # default is Shipyard's disposable CI workers. gate_runs_on can move only compilation/tests
+      # to macOS; empty inherits ci_runs_on.
+      # gate_runs_on: '["macos-latest"]'
+      gate_command: |
+        pip install --quiet --upgrade uv
+        cd app-one
+        uv run ruff check .
+        uv run --all-extras pyright
+        uv run --all-extras pytest -q
+      semgrep_config: "p/default"
+      # ui_paths: globs whose change REQUIRES before/after screenshots in the PR body
+      # (enforced by the ui-evidence check). Leave EMPTY for a backend repo with no UI;
+      # a client repo sets it, e.g.  dashboard: "src/**"   mobile: "src/** app/**".
+      ui_paths: ""
+      # context_revision_command can print the exact commit pinned by this consumer;
+      # otherwise ordinary PRs use context_repo's exact default-branch SHA. For paired PRs,
+      # `Depends-On: owner/repo#123` overrides either with that PR's exact head SHA.
+      # context_repo: example-org/shared-lib
+      # context_revision_command: ./scripts/print-context-revision.sh
+      # cross_repo_contract_command: ./scripts/check-cross-repo-contract.sh "$DEPENDENCY_DIR"
+      # reject_floating_dependency_pins: true   # Swift Package.swift / XcodeGen only
+      invariant_search_path: "app-one/src/app_one"
+      invariant_must_exist: |
+        app-one/src/app_one/ingest/aggregation/base.py:::def assert_read_only
+        app-one/src/app_one/ingest/plaid/client.py:::def _guard
+      invariant_forbidden: |
+        \b(place_order|submit_order|cancel_order|place_equity_order|place_option_order|create_transfer)\b
+      review_prompt: |
+        You are the automated reviewer for app-one, a READ-ONLY trading advisor wired
+        to a live brokerage account. Review the diff for correctness, security,
+        data-loss, tenant-isolation leaks (owned tables must be accessed inside
+        tenant_session/tenant_scope), and any weakening of the read-only invariant.
+        Return every real issue as a structured finding. Apply Shipyard's shared
+        simplicity criteria; ignore cosmetic style and naming preferences.

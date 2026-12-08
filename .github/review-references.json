@@ -1,0 +1,7 @@
+[
+  {
+    "url": "https://github.com/github/docs/blob/82606008906b649d65bdec014c1b6b0050e38fb8/content/actions/how-tos/reuse-automations/reuse-workflows.md",
+    "attribution": "GitHub Docs and contributors, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
+    "paths": [".github/workflows/", "templates/consumer-pr.yml", "templates/consumer-review.yml", "templates/consumer-release.yml"]
+  }
+]

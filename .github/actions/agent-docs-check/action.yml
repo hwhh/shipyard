@@ -1,0 +1,18 @@
+name: agent-docs-check
+description: >-
+  Enforce small, single-source agent instruction files: size caps on AGENTS.md,
+  and every CLAUDE.md is exactly `@AGENTS.md` beside an AGENTS.md.
+
+inputs:
+  path:
+    description: "Repository root to check."
+    required: false
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        CHECK_PATH: ${{ inputs.path }}
+      run: bash "${{ github.action_path }}/check.sh" "$CHECK_PATH"

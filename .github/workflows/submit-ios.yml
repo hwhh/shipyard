@@ -1,0 +1,65 @@
+name: submit-ios (reusable)
+
+# Manual, deliberate "submit the latest EAS build to TestFlight". Builds are automatic on
+# merge (release-orchestrator); SUBMISSION stays a human-clicked step — you don't push every
+# build to testers. Called by a consumer's thin submit.yml behind a confirm checkbox.
+#
+# Submits the LATEST finished iOS build for the project. Needs EXPO_TOKEN. Deps are installed
+# first because `eas submit` resolves the Expo app config (which imports `expo`).
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: "JSON runner-label array for the submission job."
+        type: string
+        default: '["self-hosted","ci-deploy-vm-02"]'
+      install_cmd:
+        description: "Install deps so eas can read the app config (npm ci / corepack+yarn)."
+        type: string
+        default: "npm ci"
+      node_version:
+        type: string
+        default: ""
+      packager:
+        type: string
+        default: "yarn"
+      eas_profile:
+        type: string
+        default: "production"
+      working_directory:
+        description: "Run install + submit here (repo root by default; e.g. 'mobile' for a monorepo app)."
+        type: string
+        default: "."
+    secrets:
+      EXPO_TOKEN:
+        required: true
+      NODE_AUTH_TOKEN:
+        description: "GitHub Packages read token, for installs that pull a private @scope dep."
+        required: false
+
+jobs:
+  submit:
+    environment: production
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: ${{ inputs.node_version != '' }}
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ inputs.node_version }}
+      - uses: expo/expo-github-action@c7b66a9c327a43a8fa7c0158e7f30d6040d2481e # v8
+        with:
+          eas-version: latest
+          packager: ${{ inputs.packager }}
+          token: ${{ secrets.EXPO_TOKEN }}
+      - name: Submit latest iOS build to TestFlight
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          ${{ inputs.install_cmd }}
+          eas submit --platform ios --profile ${{ inputs.eas_profile }} --latest --non-interactive

@@ -1,0 +1,35 @@
+[Unit]
+Description=Signed GitHub notifications for the fresh review pool
+After=network.target
+
+[Service]
+User=shipyard-review-hook
+Group=shipyard-review-hook
+ExecStart=/usr/local/lib/shipyard-review-webhook/ci-build-worker review-webhook /etc/shipyard-review-webhook /var/lib/shipyard-review-wakes
+LoadCredential=hmac-secret:/home/sysmgr/.config/shipyard-fresh/webhook-hmac
+Restart=on-failure
+RestartSec=5
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/shipyard-review-wakes
+InaccessiblePaths=-/etc/shipyard -/var/lib/incus -/var/lib/docker -/var/lib/shipyard-build-worker
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET
+SystemCallArchitectures=native
+SystemCallFilter=~connect sendto sendmsg sendmmsg io_uring_setup
+SocketBindDeny=any
+SocketBindAllow=ipv4:tcp:9831
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+LimitFSIZE=0
+LimitNOFILE=128
+MemoryMax=128M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

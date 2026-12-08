@@ -1,0 +1,23 @@
+# Custom labels of Shipyard's self-hosted runner lanes, so actionlint's runner-label check accepts them
+# (and still flags typos). Keep in step with the lane checks in tests/runner-labels.sh.
+self-hosted-runner:
+  labels:
+    - ci
+    - ci-fresh
+    - ci-fresh-vm
+    - ci-deploy-vm-02
+    - onprem
+    - mac-notify
+
+# The pinned actionlint does not know job.workflow_repository and job.workflow_sha, which github.com defines
+# (docs: contexts, `job` context). Only these two properties, only in the workflows that check out the invoked revision.
+paths:
+  .github/workflows/pr-review.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type {check_run_id: number;'
+  .github/workflows/pr-ci.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type {check_run_id: number;'
+  .github/workflows/release-orchestrator.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type {check_run_id: number;'

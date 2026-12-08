@@ -1,0 +1,39 @@
+# Drop into a consumer repo as .github/workflows/review.yml
+# Thin caller → shipyard's reusable pr-review. It MUST be a separate file from pr.yml: this
+# workflow runs on pull_request_target, so GitHub runs it (and the pin below) from the default
+# branch and a PR cannot change its own reviewer. Adding the trigger to pr.yml would rerun every
+# PR check in the base context under duplicate names. Needs the `review` environment (deployment
+# branches: main only) holding the three reviewer secrets below and the SHIPYARD_APP_CLIENT_ID
+# variable (docs/ONBOARDING.md). Never add id-token or a self-hosted runner.
+# `scripts/rollout-consumers.sh --add-review` generates this file from the repo's own pr.yml.
+name: review
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+    branches: [main]
+
+jobs:
+  ci:
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      actions: read
+    uses: hwhh/shipyard/.github/workflows/pr-review.yml@main   # the rollout pins this to an exact commit
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      SHIPYARD_APP_PRIVATE_KEY: ${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}
+      SHIPYARD_REVIEW_BROKER_TOKEN: ${{ secrets.SHIPYARD_REVIEW_BROKER_TOKEN }}
+      FIXER_TOKEN: ${{ secrets.FIXER_TOKEN }}
+    with:
+      # With review groups enabled, connect repositories in the private policy repository's review-groups/ (SHIPYARD_REVIEW_POLICY_REPO).
+      # context_repo: owner/repo   # optional repo alias for a group peer's default branch
+      # Link a pending dependency within the group with Depends-On: owner/backend#123 in the PR description.
+      # Enroll grouped callers with setup-review-environment.sh --enroll-source before adopting the broker-enabled pin.
+      # EDIT: what this repo is + its top review priorities (correctness, security, data-loss).
+      review_prompt: |
+        You are the automated reviewer for app-one, a READ-ONLY trading advisor wired
+        to a live brokerage account. Review the diff for correctness, security,
+        data-loss, tenant-isolation leaks (owned tables must be accessed inside
+        tenant_session/tenant_scope), and any weakening of the read-only invariant.

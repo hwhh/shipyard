@@ -1,0 +1,40 @@
+name: Prepare build context (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      revision:
+        description: Exact pinned peer commit, when required by this caller.
+        type: string
+        default: ''
+      version:
+        description: Locked package version for the tagged checkout.
+        type: string
+        default: ''
+      expected_merge_sha:
+        description: Expected live caller merge commit for the manual Xcode build.
+        type: string
+        default: ''
+    outputs:
+      result:
+        description: Resolved caller, dependency order and checkout metadata.
+        value: ${{ jobs.prepare.outputs.result }}
+      artifact_id:
+        description: Same-run source artifact ID for checkout routes.
+        value: ${{ jobs.prepare.outputs.artifact_id }}
+      payload_sha256:
+        description: SHA-256 of the credential-free Git bundle.
+        value: ${{ jobs.prepare.outputs.payload_sha256 }}
+
+jobs:
+  prepare:
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    # Same repository and revision as this wrapper, so a consumer pin selects both.
+    uses: ./.github/workflows/prepare-build-source.yml
+    with:
+      revision: ${{ inputs.revision }}
+      version: ${{ inputs.version }}
+      expected_merge_sha: ${{ inputs.expected_merge_sha }}

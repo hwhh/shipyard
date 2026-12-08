@@ -1,0 +1,64 @@
+name: invariant-guard
+description: >-
+  Fail the build if a declared project invariant is weakened — required-to-exist
+  guard functions/strings disappear, or forbidden patterns (e.g. trade/transfer
+  call sites) appear. Generic: every project declares its own invariants.
+
+inputs:
+  search-path:
+    description: "Directory to scan for forbidden patterns."
+    required: false
+    default: "."
+  must-exist:
+    description: "Newline list of 'path:::regex'. Each regex MUST match in that file."
+    required: false
+    default: ""
+  forbidden:
+    description: "Newline list of regex. None may appear anywhere under search-path."
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        MUST_EXIST: ${{ inputs.must-exist }}
+        FORBIDDEN: ${{ inputs.forbidden }}
+        SEARCH_PATH: ${{ inputs.search-path }}
+      run: |
+        set -uo pipefail
+        fail=0
+
+        # 1. Required guards must still be present, unweakened.
+        while IFS= read -r line; do
+          [ -z "$line" ] && continue
+          file="${line%%:::*}"; rx="${line#*:::}"
+          if [ ! -f "$file" ]; then
+            echo "::error::invariant: required file missing: $file"; fail=1; continue
+          fi
+          if ! grep -Eq -- "$rx" "$file"; then
+            echo "::error::invariant: '$rx' no longer present in $file (guard weakened/renamed?)"; fail=1
+          fi
+        done <<< "$MUST_EXIST"
+
+        # 2. Forbidden patterns must not appear (e.g. order/trade/transfer paths).
+        # Workflows check this action's own repository out inside the workspace (three levels above the action
+        # directory); that tree is Shipyard's, not the caller's, so it is pruned from the scan.
+        scan=$(cd "$SEARCH_PATH" 2>/dev/null && pwd -P) || scan=$SEARCH_PATH
+        self=$(cd "$GITHUB_ACTION_PATH/../../.." && pwd -P)
+        prune=(-false)
+        case "$self" in "$scan"/*) prune=(-path "$self") ;; esac
+        while IFS= read -r rx; do
+          [ -z "$rx" ] && continue
+          # xargs exits 123 when any grep batch found nothing, so only the output decides.
+          hits=$(find "$scan" \( "${prune[@]}" \) -prune -o -type f -print0 2>/dev/null | xargs -0 -r grep -HnE -- "$rx" 2>/dev/null) || true
+          if [ -n "$hits" ]; then
+            echo "::error::invariant: forbidden pattern '$rx' introduced:"
+            echo "$hits"
+            fail=1
+          fi
+        done <<< "$FORBIDDEN"
+
+        [ "$fail" -eq 0 ] && echo "invariant-guard: all declared invariants hold."
+        exit "$fail"

@@ -1,0 +1,163 @@
+name: bug-sweep (reusable)
+
+# Scheduled / manual AUTONOMOUS bug hunt. Finds high-confidence bugs in a slice of the repo,
+# adversarially verifies each, then EITHER files one tracking issue (mode=report, the default)
+# or opens up to `max_prs` tiny one-bug PRs (mode=fix). Scope with `since` (a git date) to hunt
+# only recently-changed files — cheap for recurring runs; leave it empty/'all' for a full
+# backlog sweep. An incremental run with no changed files in the window skips entirely (no cost).
+# Every fix PR goes through the normal
+# pr-ci gate (gate + invariant-guard + ui-evidence + semgrep + @claude review) and a HUMAN
+# merges it — the sweep never merges. Built for code that shipped before the gates existed.
+#
+# Called by a consumer repo's thin `.github/workflows/bug-sweep.yml`. Defaults to the disposable
+# VM on the CI host; callers may override the runner through `runs_on`. Needs a
+# SWEEP_TOKEN (a PAT with Contents+PRs+Issues write) so the PRs it opens are
+# authored by a non-bot identity that re-triggers pr-ci (a GITHUB_TOKEN push wouldn't; a
+# claude[bot] push is skipped by the reviewer's guard). See docs/BUG_SWEEP.md.
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "report = file ONE issue listing verified bugs (default, low-risk). fix = open up to max_prs scoped PRs."
+        type: string
+        default: "report"
+      paths:
+        description: "Path slice to focus the hunt (the agent still reads outward for integration)."
+        type: string
+        default: "."
+      since:
+        description: "Incremental window: a git date like '21 days ago'. Set = hunt ONLY files changed in that window within `paths` (cheap). Empty or 'all' = full scan (backlog sweep)."
+        type: string
+        default: ""
+      max_prs:
+        description: "fix-mode cap on PRs opened per run (string for easy passthrough)."
+        type: string
+        default: "3"
+      label:
+        description: "Label applied to every issue/PR the sweep opens (also used to dedupe)."
+        type: string
+        default: "bug-sweep"
+      model:
+        type: string
+        default: "claude-opus-4-8"
+      runs_on:
+        description: "JSON runner-label array for the sweep job."
+        type: string
+        default: '["self-hosted","ci-deploy-vm-02"]'
+      project_brief:
+        description: "Short orientation: what to weight, which invariants are off-limits to a 'fix'."
+        type: string
+        default: ""
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      SWEEP_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+  packages: read
+
+jobs:
+  sweep:
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ secrets.SWEEP_TOKEN }}
+          fetch-depth: 0
+      - name: Compute hunt scope (full vs incremental window)
+        id: scope
+        env:
+          SINCE: ${{ inputs.since }}
+          PATHS: ${{ inputs.paths }}
+        run: |
+          set -uo pipefail
+          trimmed="$(printf '%s' "$SINCE" | tr -d '[:space:]')"
+          if [ -z "$trimmed" ] || [ "$trimmed" = "all" ]; then
+            { echo "mode=full"; echo "skip=false"; } >> "$GITHUB_OUTPUT"
+            echo "scope: FULL sweep of '$PATHS'"; exit 0
+          fi
+          out="$RUNNER_TEMP/bug-sweep-scope.txt"
+          # shellcheck disable=SC2086  # $PATHS intentionally word-splits into multiple pathspecs
+          git log --since="$SINCE" --name-only --pretty=format: -- $PATHS 2>/dev/null \
+            | sed '/^[[:space:]]*$/d' | sort -u > "$out.all" || true
+          : > "$out"
+          [ -s "$out.all" ] && while IFS= read -r f; do [ -f "$f" ] && printf '%s\n' "$f" >> "$out"; done < "$out.all"
+          n=$(grep -c . "$out" 2>/dev/null || true); n=${n:-0}   # grep -c exits 1 on 0 matches but prints "0"
+          { echo "mode=incremental"; echo "file=$out"; echo "count=$n"; } >> "$GITHUB_OUTPUT"
+          echo "scope: INCREMENTAL — $n file(s) changed in '$PATHS' since '$SINCE'"
+          if [ "$n" -eq 0 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "nothing changed in the window — skipping the sweep (no agent run, no cost)."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Claude bug sweep
+        if: ${{ steps.scope.outputs.skip != 'true' }}
+        uses: anthropics/claude-code-action@c81e3bc69d1b18badbb63ba39581218f02421678 # v1
+        env:
+          NPM_TOKEN: ${{ github.token }}
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Author issues/PRs as the SWEEP_TOKEN identity (a PAT) so opened PRs trigger pr-ci.
+          github_token: ${{ secrets.SWEEP_TOKEN }}
+          claude_args: |
+            --model ${{ inputs.model }} --max-turns 120
+            --allowedTools Bash
+          # inputs.* are repo-authored (trusted), not attacker-controlled PR data — safe to inline.
+          prompt: |
+            You are an autonomous bug-hunter for ${{ github.repository }}. Much of this code
+            shipped BEFORE automated review and tests existed, so real defects likely remain.
+            Hunt them — precisely. You have the full repo checked out.
+
+            SCOPE (mode: ${{ steps.scope.outputs.mode }}):
+            • full → hunt across all of: ${{ inputs.paths }}
+            • incremental → hunt ONLY the recently-changed files (changed since "${{ inputs.since }}")
+              listed in ${{ steps.scope.outputs.file }} — run `cat ${{ steps.scope.outputs.file }}` to
+              read the list, then read each file. Do NOT hunt files outside that list.
+            In BOTH modes, follow calls OUT into the rest of the repo to judge INTEGRATION (does a
+            called function/endpoint exist and match its contract; is state/effect wiring correct),
+            not just isolated lines.
+
+            ${{ inputs.project_brief }}
+
+            WHAT COUNTS AS A BUG (high-confidence only): correctness errors, data loss/corruption,
+            races, security holes, broken invariants, wrong business/financial math, mishandled or
+            swallowed errors, off-by-one, None/null/undefined hazards, and caller/callee contract
+            mismatches. IGNORE style, naming, formatting, and speculative "could be cleaner" — those
+            are NOT bugs and must not be reported.
+
+            VERIFY before reporting ANYTHING. For each candidate, read the surrounding code and its
+            call sites and convince yourself it is REAL and REACHABLE. Prefer PRECISION over recall:
+            a wrong report wastes a human's time and (in fix mode) churns code. If you are not
+            confident after reading, DROP it. Aim for a short list you would stake your name on.
+
+            Make sure the label exists, then DEDUPE against what's already filed — do NOT re-report
+            anything already open:
+              gh label create "${{ inputs.label }}" -R ${{ github.repository }} -c d73a4a -d "autonomous bug sweep" 2>/dev/null || true
+              gh pr   list -R ${{ github.repository }} --label "${{ inputs.label }}" --state open
+              gh issue list -R ${{ github.repository }} --label "${{ inputs.label }}" --state open
+
+            THEN act on MODE = "${{ inputs.mode }}":
+
+            • report (default): open exactly ONE GitHub issue, labelled "${{ inputs.label }}",
+              titled "🪲 bug-sweep findings". Body = a SEVERITY-RANKED markdown list, one bullet per
+              CONFIRMED bug: severity, `path:line`, what's wrong, why it's reachable, and the fix you
+              would make. Open nothing else. A human triages which to fix. If you found nothing you
+              are confident in, open a one-line issue saying the sweep was clean — do NOT invent
+              issues to look productive.
+
+            • fix: for up to ${{ inputs.max_prs }} of your HIGHEST-confidence bugs, open ONE small PR
+              each (stop at the cap even if you found more — note the remainder in the last PR body):
+                - one bug per PR; branch name "bug-sweep/<short-slug>"; the MINIMAL diff that fixes it.
+                - where feasible, add or adjust a test that FAILS before your change and PASSES after
+                  (this is your proof the bug was real). Run the project's test command if you can.
+                - fill in the repo's PR template; explain the bug, its reachability, and the fix; apply
+                  the "${{ inputs.label }}" label.
+                - each PR then goes through the normal review gate and a HUMAN merges it.
+              NEVER merge a PR yourself. NEVER weaken a test, a security/semgrep finding, or a
+              read-only/invariant guard to make something pass — if a "fix" would require that, it is
+              NOT a bug for our purposes: skip it (you may note it in the report instead).

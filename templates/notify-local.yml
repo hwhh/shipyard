@@ -1,0 +1,75 @@
+# OPTIONAL local-notify — push a PR's TERMINAL state to a LOCAL agent/human without polling.
+#
+# The review+fix loop already runs entirely server-side (the @claude reviewer on every push,
+# auto-fix on a red review). This closes the last gap: instead of an agent polling, GitHub
+# dispatches this job to a self-hosted runner on your always-on Mac (label `mac-notify`) when
+# the `pr`, `review` OR `auto-fix` workflow finishes, and it drops a signal ONLY at a terminal state —
+# so you're woken exactly twice per PR: when it's merge-ready, or when it's stuck on a human.
+# No webhook / public endpoint (the runner long-polls GitHub outbound — NAT-friendly).
+#
+# Until a `mac-notify` runner exists this job just queues harmlessly, so only copy this into a
+# repo once the runner is up. See docs/LOCAL_NOTIFY.md.
+name: notify-local
+
+on:
+  workflow_run:
+    workflows: ["pr", "auto-fix", "review"]   # the gate, the autonomous fixer and the reviewer feed terminal state
+    types: [completed]
+
+permissions:
+  contents: read
+  checks: read
+  pull-requests: read
+
+jobs:
+  signal:
+    runs-on: [self-hosted, mac-notify]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      TRIGGER: ${{ github.event.workflow_run.name }}   # "pr", "auto-fix" or "review"
+      RUN_URL: ${{ github.event.workflow_run.html_url }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Classify the PR's terminal state and signal only at an endpoint
+        run: |
+          set -euo pipefail
+          PR=$(gh pr list -R "$REPO" --head "$BRANCH" --state open --json number -q '.[0].number' || true)
+          [ -n "${PR:-}" ] || { echo "no open PR for $BRANCH — nothing to signal"; exit 0; }
+
+          DATA=$(gh pr view "$PR" -R "$REPO" --json statusCheckRollup,labels,title,url)
+          PENDING=$(jq -r '[.statusCheckRollup[]? | select(.status!="COMPLETED")] | length' <<<"$DATA")
+          FAILED=$( jq -r '[.statusCheckRollup[]?  | select(.conclusion|IN("FAILURE","TIMED_OUT","CANCELLED","STARTUP_FAILURE"))] | length' <<<"$DATA")
+          TOTAL=$(  jq -r '[.statusCheckRollup[]?] | length' <<<"$DATA")
+          HAS_AUTOFIX=$(jq -r '([.labels[]?.name] | index("auto-fix")) != null' <<<"$DATA")
+          TITLE=$(jq -r '.title' <<<"$DATA")
+          URL=$(jq -r '.url' <<<"$DATA")
+
+          # Decide the state. Only merge_ready and needs_human are terminal → worth waking a human.
+          if [ "$PENDING" -gt 0 ]; then
+            STATE=in_progress
+          elif [ "$FAILED" -eq 0 ] && [ "$TOTAL" -gt 0 ]; then
+            STATE=merge_ready
+          elif [ "$FAILED" -gt 0 ] && [ "$HAS_AUTOFIX" = "true" ] && [ "$TRIGGER" != "auto-fix" ]; then
+            STATE=auto_fixing            # a fixer will pick it up — don't bother the human yet
+          else
+            STATE=needs_human            # red with no fixer, or the fixer just gave up
+          fi
+
+          case "$STATE" in
+            merge_ready|needs_human) : ;;
+            *) echo "PR #$PR state=$STATE — no human signal."; exit 0 ;;
+          esac
+
+          DIR="$HOME/.shipyard/signals"; mkdir -p "$DIR"
+          f="$DIR/$(date +%s)-${RUN_ID}.signal"
+          {
+            printf 'state=%s\n'  "$STATE"
+            printf 'pr=%s\n'     "$PR"
+            printf 'title=%s\n'  "$TITLE"
+            printf 'branch=%s\n' "$BRANCH"
+            printf 'repo=%s\n'   "$REPO"
+            printf 'url=%s\n'    "$URL"
+          } > "$f"
+          echo "PR #$PR → $STATE — signalled $f"

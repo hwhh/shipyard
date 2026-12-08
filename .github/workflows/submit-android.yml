@@ -1,0 +1,188 @@
+name: submit-android (reusable)
+
+# Manual, deliberate "submit a verified EAS Android build to Google Play". Mirrors submit-ios:
+# builds are automatic on merge (release-orchestrator), SUBMISSION stays a human-clicked step.
+# Called by a consumer's thin submit-android.yml behind a confirm checkbox.
+#
+# Submits an exact build, or verifies the latest finished Android build for legacy callers.
+# Uses the track configured in the
+# consumer's eas.json (submit.<profile>.android.track). Needs EXPO_TOKEN and the Google Play
+# service-account JSON as a base64 secret (GOOGLE_SERVICE_ACCOUNT_KEY_B64). The key is written
+# to the path eas.json points at, used for the submit, then scrubbed — it is never committed.
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: "JSON runner-label array for the submission job."
+        type: string
+        default: '["self-hosted","ci-deploy-vm-02"]'
+      install_cmd:
+        description: "Install deps so eas can read the app config (npm ci / corepack+yarn)."
+        type: string
+        default: "npm ci"
+      node_version:
+        type: string
+        default: ""
+      eas_profile:
+        type: string
+        default: "production"
+      build_id:
+        description: "Exact EAS build UUID; empty retains verified latest-production selection."
+        type: string
+        default: ""
+      expected_project_id:
+        description: "Expected EAS project UUID (required with build_id)."
+        type: string
+        default: ""
+      expected_app_identifier:
+        description: "Expected Android package (required with build_id)."
+        type: string
+        default: ""
+      expected_build_profile:
+        description: "Expected build profile, independent of the eas_profile used for submission."
+        type: string
+        default: "production"
+      expected_git_commit:
+        description: "Expected full source commit SHA (required with build_id)."
+        type: string
+        default: ""
+      working_directory:
+        description: "Run install + submit here (repo root by default; e.g. 'mobile' for a monorepo app)."
+        type: string
+        default: "."
+      service_account_key_path:
+        description: "Where to materialize the SA key (relative to working_directory) — must match eas.json submit.<profile>.android.serviceAccountKeyPath."
+        type: string
+        default: "./config/play-store-service-account.json"
+    secrets:
+      EXPO_TOKEN:
+        required: true
+      GOOGLE_SERVICE_ACCOUNT_KEY_B64:
+        required: true
+      NODE_AUTH_TOKEN:
+        description: "GitHub Packages read token, for installs that pull a private @scope dep."
+        required: false
+
+jobs:
+  submit:
+    environment: production
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: ${{ inputs.node_version != '' }}
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ inputs.node_version }}
+      - uses: expo/expo-github-action@c7b66a9c327a43a8fa7c0158e7f30d6040d2481e # v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+      - name: Install app dependencies
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+          INSTALL_CMD: ${{ inputs.install_cmd }}
+        run: bash -e -o pipefail -c "$INSTALL_CMD"
+      - name: Select and verify Android build
+        id: build
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          BUILD_ID: ${{ inputs.build_id }}
+          EXPECTED_PROJECT_ID: ${{ inputs.expected_project_id }}
+          EXPECTED_APP_IDENTIFIER: ${{ inputs.expected_app_identifier }}
+          EXPECTED_BUILD_PROFILE: ${{ inputs.expected_build_profile }}
+          EXPECTED_GIT_COMMIT: ${{ inputs.expected_git_commit }}
+          SUBMIT_PROFILE: ${{ inputs.eas_profile }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('node:fs');
+          const { execFileSync } = require('node:child_process');
+          const env = process.env;
+          const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+          const sha = /^[0-9a-f]{40}$/i;
+          const profile = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+          const packageName = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
+          function check(ok, message) {
+            if (!ok) throw new Error(message);
+          }
+          function eas(args) {
+            return JSON.parse(execFileSync('eas', args, { encoding: 'utf8' }));
+          }
+          check(profile.test(env.EXPECTED_BUILD_PROFILE), 'Invalid expected build profile');
+          check(profile.test(env.SUBMIT_PROFILE), 'Invalid submit profile');
+          check(!env.BUILD_ID || uuid.test(env.BUILD_ID), 'Invalid build UUID');
+          check(!env.EXPECTED_PROJECT_ID || uuid.test(env.EXPECTED_PROJECT_ID), 'Invalid project UUID');
+          check(!env.EXPECTED_APP_IDENTIFIER || packageName.test(env.EXPECTED_APP_IDENTIFIER), 'Invalid Android package');
+          check(!env.EXPECTED_GIT_COMMIT || sha.test(env.EXPECTED_GIT_COMMIT), 'Invalid source SHA');
+          if (env.BUILD_ID) {
+            check(env.EXPECTED_PROJECT_ID && env.EXPECTED_APP_IDENTIFIER && env.EXPECTED_GIT_COMMIT,
+              'Exact submission requires expected project, Android package and source SHA');
+          } else {
+            check(env.EXPECTED_BUILD_PROFILE === 'production', 'Non-production submission requires an exact build ID');
+          }
+          const config = eas(['config', '--platform', 'android', '--profile', env.EXPECTED_BUILD_PROFILE,
+            '--json', '--non-interactive']);
+          const projectId = config.appConfig?.extra?.eas?.projectId;
+          const appIdentifier = config.appConfig?.android?.package;
+          check(typeof projectId === 'string' && uuid.test(projectId), 'App config has no valid project UUID');
+          check(typeof appIdentifier === 'string' && packageName.test(appIdentifier), 'App config has no valid Android package');
+          check(!env.EXPECTED_PROJECT_ID || env.EXPECTED_PROJECT_ID === projectId, 'Configured project mismatch');
+          check(!env.EXPECTED_APP_IDENTIFIER || env.EXPECTED_APP_IDENTIFIER === appIdentifier, 'Configured Android package mismatch');
+          let build;
+          if (env.BUILD_ID) {
+            build = eas(['build:view', env.BUILD_ID, '--json']);
+          } else {
+            // Do not filter by profile: a latest staging candidate must fail, not be skipped.
+            const builds = eas(['build:list', '--platform', 'android', '--status', 'finished',
+              '--limit', '1', '--json', '--non-interactive']);
+            check(Array.isArray(builds) && builds.length === 1, 'Expected one latest build');
+            [build] = builds;
+          }
+          check(build && typeof build.id === 'string' && uuid.test(build.id), 'Invalid selected build UUID');
+          check(!env.BUILD_ID || build.id === env.BUILD_ID, 'Selected build ID mismatch');
+          check(build.app?.id === projectId, 'Build project mismatch');
+          check(build.appIdentifier === appIdentifier, 'Build Android package mismatch');
+          check(build.platform === 'ANDROID', 'Build must be Android');
+          check(build.status === 'FINISHED', 'Build must be finished');
+          check(build.distribution === 'STORE', 'Build must use store distribution');
+          check(build.buildProfile === env.EXPECTED_BUILD_PROFILE, 'Build profile mismatch');
+          check(typeof build.gitCommitHash === 'string' && sha.test(build.gitCommitHash), 'Build has no valid source SHA');
+          check(!env.EXPECTED_GIT_COMMIT || build.gitCommitHash === env.EXPECTED_GIT_COMMIT, 'Build source mismatch');
+          const archiveUrl = build.artifacts?.applicationArchiveUrl ?? build.artifacts?.buildUrl;
+          check(typeof archiveUrl === 'string' && URL.canParse(archiveUrl) &&
+            new URL(archiveUrl).protocol === 'https:', 'Build has no usable application archive URL');
+          const expiration = typeof build.expirationDate === 'string' ? Date.parse(build.expirationDate) : NaN;
+          check(Number.isFinite(expiration) && expiration > Date.now(), 'Build artifact is expired or has no valid expiration date');
+          fs.appendFileSync(env.GITHUB_OUTPUT, `id=${build.id}\n`);
+          console.log(`Verified Android build ${build.id}`);
+          NODE
+      - name: Materialize Play service-account key from secret
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          SA_B64: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY_B64 }}
+          SA_PATH: ${{ inputs.service_account_key_path }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$SA_PATH")"
+          printf '%s' "$SA_B64" | base64 -d > "$SA_PATH"
+          # Validate it parses as JSON (do NOT print contents).
+          node -e 'JSON.parse(require("fs").readFileSync(process.env.SA_PATH,"utf8")); console.log("service-account key OK")'
+      - name: Submit verified Android build to Google Play (track from eas.json)
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+          BUILD_ID: ${{ steps.build.outputs.id }}
+          SUBMIT_PROFILE: ${{ inputs.eas_profile }}
+        run: |
+          set -euo pipefail
+          eas submit --platform android --profile "$SUBMIT_PROFILE" --id "$BUILD_ID" --non-interactive
+      - name: Scrub service-account key
+        if: always()
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          SA_PATH: ${{ inputs.service_account_key_path }}
+        run: rm -f -- "$SA_PATH"

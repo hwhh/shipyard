@@ -1,0 +1,31 @@
+name: Prepare review source
+description: Pin Git objects for the read-only review source MCP server.
+inputs:
+  github-token:
+    description: Job token for the current repository.
+    required: true
+  history-path:
+    description: Path within runner temp to the captured review history for the event's base and head.
+    required: true
+  broker-token:
+    description: The caller’s protected broker identity for minting a short-lived token for its exact group peers.
+    required: false
+  context-repo:
+    description: Optional group peer whose default branch uses the repo tree alias.
+    required: false
+  policy-repo:
+    description: Private owner/name repository whose default branch holds the review groups under review-groups/.
+    required: true
+  policy-token:
+    description: Contents-read token for the policy repository, used to resolve and fetch its default branch.
+    required: true
+outputs:
+  manifest-path:
+    description: Public inventory of pinned trees and their availability.
+  node-path:
+    description: Absolute path to the action runner's Node executable.
+  helper-path:
+    description: Absolute path to the token-free source MCP server.
+runs:
+  using: node24
+  main: source.cjs
