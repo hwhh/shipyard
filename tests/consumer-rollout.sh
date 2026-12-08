@@ -52,8 +52,8 @@ YAML
 # The updater visits consumer repositories. Only Shipyard owns the stable worker pin.
 wrapper="$ROOT/.github/workflows/build-context.yml"
 # The wrapper calls the producer from its own pinned tree, so consumer pins never reach it.
-grep -Fx -- '    uses: ./.github/workflows/prepare-build-source.yml' "$wrapper" >/dev/null ||
-  { echo 'build-context must call prepare-build-source from its own tree' >&2; exit 1; }
+inner=$(sed -n 's|^    uses: hwhh/shipyard/\.github/workflows/prepare-build-source\.yml@||p' "$wrapper")
+[[ "$inner" =~ ^[0-9a-f]{40}$ ]] || { echo 'build-context must pin a published producer SHA' >&2; exit 1; }
 git -C "$consumer" add .github/workflows
 git -C "$consumer" commit -qm base
 
