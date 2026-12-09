@@ -1427,8 +1427,9 @@ jobs:
           “Advisory —” to the summary followed by the changed path or pinned evidence,
           what simpler action would deliver the outcome, and the specific cost saved or
           tradeoff incurred. Omit advice when the evidence or a feasible alternative is
-          missing. Skip generic nits. Progress and KISS advice belongs only in the summary.
-          It never creates a finding, fingerprint, disposition or request for another review.
+          missing. Skip generic nits. Progress, KISS and out-of-purpose input advice belongs
+          only in the summary. It never creates a finding, fingerprint, disposition or
+          request for another review.
 
           Also check the changed path for focused responsibilities, clear ownership of
           state and side effects, appropriate domain types and boundary validation,
@@ -1454,6 +1455,14 @@ jobs:
           For each blocker, show the input or state, reachable path and material correctness,
           security, data-loss or broken-invariant impact. A simpler design or costly maintenance
           alone cannot block. A separate proven defect in that code still belongs in findings.
+          A blocker's input or state must come from normal use of the changed code or a
+          plausible bad input to it (malformed, empty, missing, wrong-typed, unauthorised or
+          attacker-controlled), judged by the PR description, the owner's task and what the
+          change's callers pass. An input the stated purpose excludes and no caller produces
+          (magnitudes near a numeric type's limits, sizes far beyond realistic use, sparse or
+          exotic shapes) cannot block unless the PR or task names it: note it once in the
+          summary as `Advisory —` naming the input, never as a finding. An active blocker from
+          an earlier review that fails this bar is `downgraded`, with the advisory in the summary.
           Omit low-impact findings from both the summary and findings. Omit style
           preferences, cosmetic refactors, speculative hardening, generic coverage
           wishes, comment phrasing, and pre-existing issues.

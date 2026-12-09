@@ -470,6 +470,9 @@ head_step="$(step_named 'Resolve the current PR head')"
 check "the current head comes from the API" contains "$head_step" 'gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha'
 check "the head is resolved before the gate" test "$(basename "$head_step")" '<' "$(basename "$gate")"
 
+bash "$ROOT/scripts/extract-inline-block.sh" "$WORKFLOW" 'REVIEW PROMPT' > "$TMP/review-prompt" 2>/dev/null
+check "the review prompt bars implausible inputs from blocking, exactly once" test "$(grep -cF 'plausible bad input to it' "$TMP/review-prompt")" -eq 1
+check "the review prompt keeps out-of-purpose input advice in the summary" contains "$TMP/review-prompt" 'out-of-purpose input advice belongs'
 check "every third-party action is pinned by SHA" test -z "$(grep -hE '^[[:space:]]*(- )?uses:' "$WORKFLOW" | grep -vE '@[0-9a-f]{40}( |$)|uses: \./\.shipyard-self/')"
 check "every testable block is present once" bash -c '
   for block in "PIN-ONLY DETECTOR" "PIN REACHABILITY" "REVIEW FINDINGS PUBLISHER" "REVIEW GATE" "REVIEW SIZING" "REVIEW ROUTER" "REVIEW LEASE" "CODEX VERDICT" "REVIEW MERGE" "REVIEW HISTORY" "REVIEW COMPARISON" "REVIEW PROMPT" "REVIEW ADJUDICATION" "REVIEW VERDICT VALIDATOR" "REVIEW HISTORY FRESHNESS" "REVIEW CI EVIDENCE" "REVIEW ANSWER PUBLISHER" "REVIEW STICKY" "REVIEW STICKY FORMAT"; do
