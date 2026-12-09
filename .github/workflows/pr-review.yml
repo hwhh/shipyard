@@ -1458,11 +1458,12 @@ jobs:
           A blocker's input or state must come from normal use of the changed code or a
           plausible bad input to it (malformed, empty, missing, wrong-typed, unauthorised or
           attacker-controlled), judged by the PR description, the owner's task and what the
-          change's callers pass. An input the stated purpose excludes and no caller produces
-          (magnitudes near a numeric type's limits, sizes far beyond realistic use, sparse or
-          exotic shapes) cannot block unless the PR or task names it: note it once in the
-          summary as `Advisory —` naming the input, never as a finding. An active blocker from
-          an earlier review that fails this bar is `downgraded`, with the advisory in the summary.
+          change's callers pass. An input the stated purpose excludes and no caller or
+          untrusted party can supply (magnitudes near a numeric type's limits, sizes far beyond
+          realistic use, sparse or exotic shapes) cannot block unless the PR or task names it:
+          note it once in the summary as `Advisory —` naming the input, never as a finding. An
+          active blocker from an earlier review whose defect remains but fails this bar is
+          `downgraded`, with the advisory in the summary.
           Omit low-impact findings from both the summary and findings. Omit style
           preferences, cosmetic refactors, speculative hardening, generic coverage
           wishes, comment phrasing, and pre-existing issues.
@@ -1484,8 +1485,8 @@ jobs:
           - `fixed`: the current code remedies the defect. Omit that fingerprint from findings.
           - `rebutted`: current code or independently assessed evidence disproves the defect.
             Omit that fingerprint from findings.
-          - `downgraded`: the remaining impact is too small to block. Explain why in the
-            disposition and omit that fingerprint from findings.
+          - `downgraded`: the remaining impact is too small to block, or its input fails the
+            bar above. Explain why in the disposition and omit that fingerprint from findings.
 
           A long list of small findings buries the one bug that mattered. Returning no
           findings on a clean diff is a correct and useful result — never pad the list.
