@@ -15,10 +15,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  validate:
-    name: shipyard-ci
+  # The mutation suite alone saturates a 4-core runner, so it gets its own job; the rest share the other.
+  tests:
+    name: tests (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [mutations, rest]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,28 +34,37 @@ jobs:
           cache: false
 
       - name: Check shell syntax
+        if: matrix.shard == 'rest'
         run: |
           for script in scripts/*.sh tests/*.sh; do
             bash -n "$script"
           done
 
       - name: Lint shell scripts
+        if: matrix.shard == 'rest'
         run: shellcheck --severity=warning scripts/*.sh tests/*.sh
 
       - name: Show the toolchain
+        if: matrix.shard == 'rest'
         run: |
           ruby -rpsych -e 'puts "ruby #{RUBY_VERSION}, psych #{Psych::VERSION}"'
 
       - name: Run tests
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
           log_dir=$(mktemp -d "${RUNNER_TEMP:?}/shipyard-tests.XXXXXX")
           max_jobs=$(nproc 2>/dev/null || echo 4)
-          scripts=(tests/review-gate-mutations.sh scripts/test-inline-review-publisher.sh)
-          for test_script in tests/*.sh; do
-            [ "$test_script" = "tests/review-gate-mutations.sh" ] && continue
-            scripts+=("$test_script")
-          done
+          if [ "$SHARD" = mutations ]; then
+            scripts=(tests/review-gate-mutations.sh)
+          else
+            scripts=(scripts/test-inline-review-publisher.sh)
+            for test_script in tests/*.sh; do
+              [ "$test_script" = "tests/review-gate-mutations.sh" ] && continue
+              scripts+=("$test_script")
+            done
+          fi
           declare -a pids=() names=() logs=()
           failed=0
           reap_one() {
@@ -90,9 +104,20 @@ jobs:
           exit "$failed"
 
       - name: Lint workflows
+        if: matrix.shard == 'rest'
         uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
 
       - name: Lint workflow templates
+        if: matrix.shard == 'rest'
         uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
         with:
           args: templates/consumer-review.yml
+
+  # The required status check: green only when every test shard passed.
+  validate:
+    name: shipyard-ci
+    needs: tests
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.tests.result }}" = success
