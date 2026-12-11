@@ -575,6 +575,31 @@ qualification pass.
 systemctl --user enable --now shipyard-fresh-pool.service
 ```
 
+### Stall alert
+
+A running dispatcher (`serve`) alerts the owner when it has made no progress for an hour:
+
+- its loop has failed for an hour, such as a reader refusing its App installation;
+- one repository's queue read has failed for an hour (a repository removed from the App is not a stall);
+- a job it has seen queued is still queued when it reads the queue an hour or more later, admitted or not;
+- the host has had no capacity for any job for an hour while running no pool worker, so queue reads were skipped.
+
+The dispatcher logs `stall alert: <lane> pool stalled for <N> min: <reason>` and runs the executable
+`stall-alert` in its configuration directory (`~sysmgr/.config/shipyard-fresh/` on Box01,
+`~sysmgr/.config/shipyard-deploy/` on Box02) with that message on standard input. It runs the hook
+again with `<lane> pool recovered` once nothing has waited an hour. A missing hook or a nonzero exit is
+logged and retried every five minutes. Its output is discarded. The hook must be a regular file owned by sysmgr that no other
+user can write. Keep any delivery credential in the hook or beside it, never in this repository.
+For example, to send the message as a push notification:
+
+```sh
+#!/bin/sh
+exec curl -fsS --max-time 20 --data-binary @- "https://ntfy.sh/$(cat ~/.config/shipyard-alert-topic)"
+```
+
+The alert cannot report a stopped dispatcher, a powered-off host, or a job that GitHub's queue
+listing does not show the reader.
+
 ### Pause and roll back a dispatcher release
 
 Work on one host at a time as `sysmgr`. Keep repository Administration write on that host's

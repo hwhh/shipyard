@@ -39,6 +39,9 @@ CAPACITY_RECHECK = 5
 TRANSIENT_RETRY = 3
 TRANSIENT_REASONS = frozenset({"actions_listing_incomplete", "actions_run_inconsistent", "actions_job_inconsistent"})
 UNKNOWN_RETRY = 30
+# Queued work that has waited this long without admission, or a read failing this long, alerts the owner.
+STALL_ALERT = 3600
+ALERT_RETRY = 300
 GIB = 1024**3
 UNIT = "shipyard-"
 IDENTITY = ("repository", "job_id", "run_id", "attempt")
@@ -56,6 +59,69 @@ class Unknown(Exception):
 
 
 OBSERVATION_ERRORS = (ReaderError, Unknown, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired)
+
+
+class StallAlarm:
+    """Run the owner's stall-alert hook once work has waited STALL_ALERT seconds, and on recovery."""
+
+    def __init__(self, hook):
+        self.hook = hook
+        # (repository, job ID) -> (monotonic start, last sighting or None while ongoing, reason).
+        # A failed read has job None; the dispatcher loop is repository "" and a host without capacity is "host".
+        self.since = {}
+        self.alerted = False
+        self.retry_at = 0
+
+    def failed(self, repo, reason):
+        self.since.setdefault((repo, None), (time.monotonic(), None, reason))
+
+    def cleared(self, repo):
+        self.since.pop((repo, None), None)
+
+    def observed(self, repo, jobs):
+        # A successful read replaces the repository's entries. A job counts only for the time between
+        # its first and latest sightings, so a later failed read cannot age a job that has since started.
+        old = self.since
+        self.since = {key: value for key, value in old.items() if key[0] != repo}
+        now = time.monotonic()
+        for job in jobs:
+            key = (repo, job["job_id"])
+            start = old[key][0] if key in old else now
+            self.since[key] = (start, now, f"{repo} {job['runner_label']} job {job['job_id']} is queued")
+
+    def check(self):
+        now = time.monotonic()
+        waited, reason = max(((now if last is None else last) - start, reason)
+                             for start, last, reason in self.since.values()) if self.since else (0, "")
+        stalled = waited >= STALL_ALERT
+        if stalled == self.alerted or now < self.retry_at:
+            return
+        message = (f"{LANE} pool stalled for {int(waited) // 60} min: {reason}" if stalled
+                   else f"{LANE} pool recovered")
+        print("stall alert: " + message, file=sys.stderr, flush=True)
+        if self.notify(message):
+            self.alerted = stalled
+        else:
+            self.retry_at = now + ALERT_RETRY
+
+    def notify(self, message):
+        try:
+            info = self.hook.lstat()
+        except FileNotFoundError:
+            print(f"stall alert: no hook at {self.hook}", file=sys.stderr, flush=True)
+            return False
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            print("stall alert: the hook must be a regular file only its owner can write", file=sys.stderr, flush=True)
+            return False
+        # Discard the hook's output: decoding it could raise, and a pipe held by its children would block.
+        try:
+            ok = subprocess.run([self.hook], input=(message + "\n").encode(), stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=30).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        if not ok:
+            print("stall alert: hook failed", file=sys.stderr, flush=True)
+        return ok
 
 
 def require(ok, message):
@@ -524,15 +590,19 @@ def scan(reader, roster, selected, claims, units, *, waiting_only=(), admission_
         blocked.update((repo, set(all_slots)) for repo in deferred)
         selected = [repo for repo in selected if repo not in deferred]
         if not selected:
-            return set(), blocked, {}, 0
+            return set(), blocked, {}, 0, {}
     else:
         deferred.clear()
     jobs, candidates, unavailable, retry, deadline, rollout = queue_snapshot(reader, roster, selected, claims, units)
     waiting = {j["repository"] for j in jobs}
+    queued = {repo: [] for repo in set(selected).difference(unavailable)}
+    for job in jobs:
+        if job["repository"] in queued:
+            queued[job["repository"]].append(job)
     if not retry:
         admit_candidates(jobs, candidates, claims, set() if deferred else None,
                          admission_capacity, deadline, blocked, rollout)
-    return waiting, blocked, unavailable, retry
+    return waiting, blocked, unavailable, retry, queued
 
 
 def wake_generations(roster):
@@ -551,7 +621,7 @@ def wake_generations(roster):
     return result
 
 
-def serve(reader, roster):
+def serve(reader, roster, stall):
     # A delivery just before startup may still be invisible to the first REST
     # read. Let recent persisted markers take the normal delayed reread path.
     cutoff = time.time_ns() - VISIBILITY_DELAY * 1_000_000_000
@@ -604,9 +674,16 @@ def serve(reader, roster):
                     ready.update(r for r in settled if now >= retry_after.get(r, 0))
                 if ready and now >= limited_until:
                     selected.update(ready)
-                    observed, stalled, unavailable, retry = scan(
+                    observed, stalled, unavailable, retry, queued = scan(
                         reader, roster, sorted(selected), claims, units,
                         waiting_only=selected - ready, admission_capacity=capacity_hint)
+                    for repo, jobs in queued.items():
+                        stall.observed(repo, jobs)
+                    # A full host skips queue reads, so a host full without a pool worker can hide queued jobs.
+                    if queued or claims:
+                        stall.cleared("host")
+                    elif stalled:
+                        stall.failed("host", "host has no capacity for any job and runs no pool worker")
                     healthy = selected - unavailable.keys()
                     waiting.difference_update(healthy)
                     waiting.update(observed)
@@ -623,8 +700,10 @@ def serve(reader, roster):
                         if reason == "not_installed":
                             waiting.discard(repo)
                             blocked.pop(repo, None)
+                            stall.observed(repo, ())  # Deliberately unserved, not stalled.
                         else:
                             scheduled.add(repo)
+                            stall.failed(repo, f"{repo}: {reason if isinstance(reason, str) else 'registrations absent'}")
                             if reason == "reader_rate_reserve":
                                 retry_after.pop(repo, None)  # The shared balance deadline is authoritative.
                             elif reason in TRANSIENT_REASONS:
@@ -634,12 +713,16 @@ def serve(reader, roster):
                     if retry:
                         limited_until = time.monotonic() + max(1, retry - time.time())
                         scheduled.update(selected)
+                stall.cleared("")
         except OBSERVATION_ERRORS as exc:
-            print(exc if isinstance(exc, (ReaderError, Unknown)) else "host or queue state unknown",
-                  file=sys.stderr, flush=True)
+            reason = str(exc) if isinstance(exc, (ReaderError, Unknown)) else "host or queue state unknown"
+            print(reason, file=sys.stderr, flush=True)
+            stall.failed("", reason)
+            stall.check()
             scheduled.update(selected)
             time.sleep(UNKNOWN_RETRY)
             continue
+        stall.check()
         time.sleep(1)
 
 
@@ -695,7 +778,7 @@ def main():
             claims, units, _ = reconcile_host(roster)
             scan(reader, roster, roster, claims, units)
             return 0
-        serve(reader, roster)
+        serve(reader, roster, StallAlarm(CONFIG / "stall-alert"))
 
 
 if __name__ == "__main__":
