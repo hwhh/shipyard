@@ -1137,7 +1137,8 @@ else:
     state.update(queue=[], runners={}, guests=[])
     call("drain")
     alerts = root / "alerts"
-    (cfg / "stall-alert").write_text(f"#!/bin/sh\ncat >> '{alerts}'\n")
+    # Undecodable output and a child holding stdout open must neither stop serve nor delay it.
+    (cfg / "stall-alert").write_text(f"#!/bin/sh\ncat >> '{alerts}'\nprintf '\\377'\n(sleep 60 &)\n")
     (cfg / "stall-alert").chmod(0o700)
     (clock_dir / "fast-sleep").touch()  # Skip the real 30-second retry waits.
     deploy_jobs = root / "state/shipyard-deploy-pool/jobs"
@@ -1211,6 +1212,27 @@ else:
         complete(path)
     call("drain", deploy=True)
     state.pop("deploy")
+
+    # Box01 rereads an idle repository hourly. A job that started after its only sighting must not
+    # make one failed hourly read look like an hour-old queued job.
+    alerts.unlink()
+    state.update(queue=[{**job(a, 50), "runner_label": "ci-fresh"}], mem_gib=11, disk_gib=100, calls=[])
+    store.write_text(json.dumps(state))
+    with serving(1):
+        with live_state() as current:
+            current.update(queue=[], unavailable={a: "actions_lookup_failed"})
+        advance(3600)
+        until("failed hourly read", lambda s: s["calls"].count(["ci-build-worker", "review-demand",
+                                                                 "--empty-run-etags", a, b]) > 1)
+        time.sleep(0.5)
+        assert not sent()
+    with live_state() as current:
+        state.clear()
+        state.update(current)
+    for path in jobs.iterdir():
+        complete(path)
+    state.update(unavailable={})
+    call("drain")
     print("ci-fresh-pool: stall alerts fire after an hour of no progress, recover, and stay quiet when healthy")
     print("ci-fresh-pool: queue order, two sibling grants, cancellation, restart, readiness and capacity passed")
 PY

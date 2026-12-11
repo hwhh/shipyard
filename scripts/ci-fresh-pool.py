@@ -66,34 +66,37 @@ class StallAlarm:
 
     def __init__(self, hook):
         self.hook = hook
-        # (repository, job ID) -> (monotonic start, reason). A failed read has job None;
-        # the dispatcher loop is repository "" and a host without capacity is "host".
+        # (repository, job ID) -> (monotonic start, last sighting or None while ongoing, reason).
+        # A failed read has job None; the dispatcher loop is repository "" and a host without capacity is "host".
         self.since = {}
         self.alerted = False
         self.retry_at = 0
 
     def failed(self, repo, reason):
-        self.since.setdefault((repo, None), (time.monotonic(), reason))
+        self.since.setdefault((repo, None), (time.monotonic(), None, reason))
 
     def cleared(self, repo):
         self.since.pop((repo, None), None)
 
     def observed(self, repo, jobs):
-        # A successful read replaces the repository's entries. Jobs still queued keep their first sighting.
+        # A successful read replaces the repository's entries. A job counts only for the time between
+        # its first and latest sightings, so a later failed read cannot age a job that has since started.
         old = self.since
         self.since = {key: value for key, value in old.items() if key[0] != repo}
         now = time.monotonic()
         for job in jobs:
             key = (repo, job["job_id"])
-            self.since[key] = old.get(key, (now, f"{repo} {job['runner_label']} job {job['job_id']} is queued"))
+            start = old[key][0] if key in old else now
+            self.since[key] = (start, now, f"{repo} {job['runner_label']} job {job['job_id']} is queued")
 
     def check(self):
         now = time.monotonic()
-        start, reason = min(self.since.values(), default=(now, ""))
-        stalled = now - start >= STALL_ALERT
+        waited, reason = max(((now if last is None else last) - start, reason)
+                             for start, last, reason in self.since.values()) if self.since else (0, "")
+        stalled = waited >= STALL_ALERT
         if stalled == self.alerted or now < self.retry_at:
             return
-        message = (f"{LANE} pool stalled for {int(now - start) // 60} min: {reason}" if stalled
+        message = (f"{LANE} pool stalled for {int(waited) // 60} min: {reason}" if stalled
                    else f"{LANE} pool recovered")
         print("stall alert: " + message, file=sys.stderr, flush=True)
         if self.notify(message):
@@ -110,8 +113,10 @@ class StallAlarm:
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
             print("stall alert: the hook must be a regular file only its owner can write", file=sys.stderr, flush=True)
             return False
+        # Discard the hook's output: decoding it could raise, and a pipe held by its children would block.
         try:
-            ok = invoke([self.hook], message + "\n").returncode == 0
+            ok = subprocess.run([self.hook], input=(message + "\n").encode(), stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=30).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             ok = False
         if not ok:
