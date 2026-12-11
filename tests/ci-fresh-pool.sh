@@ -629,7 +629,10 @@ else:
         "    from pathlib import Path\n"
         "    advance = Path(__file__).with_name('advance')\n"
         "    original = time.monotonic\n"
-        "    time.monotonic = lambda: original() + float(advance.read_text())\n")
+        "    time.monotonic = lambda: original() + float(advance.read_text())\n"
+        "    if advance.with_name('fast-sleep').exists():\n"
+        "        sleep = time.sleep\n"
+        "        time.sleep = lambda seconds: sleep(min(seconds, 0.05))\n")
     env["PYTHONPATH"] = str(clock_dir)
 
     def advance(seconds):
@@ -1124,5 +1127,90 @@ else:
         advance(31)
         until("fresh observation after expiry", lambda s: len(s["units"]) == 2)
         assert set(claims()) == {10,42}
+
+    # An hour without progress runs the owner's stall-alert hook once per stall, and again on recovery.
+    with live_state() as current:
+        state.clear()
+        state.update(current)
+    for path in jobs.iterdir():
+        complete(path)
+    state.update(queue=[], runners={}, guests=[])
+    call("drain")
+    alerts = root / "alerts"
+    (cfg / "stall-alert").write_text(f"#!/bin/sh\ncat >> '{alerts}'\n")
+    (cfg / "stall-alert").chmod(0o700)
+    (clock_dir / "fast-sleep").touch()  # Skip the real 30-second retry waits.
+    deploy_jobs = root / "state/shipyard-deploy-pool/jobs"
+
+    @contextmanager
+    def deploy_serving():
+        state.update(deploy=True, calls=[])
+        store.write_text(json.dumps(state))
+        proc = subprocess.Popen([sys.executable, str(pool), "--deploy", "serve"], env=env,
+                                stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            yield
+        finally:
+            os.killpg(proc.pid, signal.SIGTERM)
+            _, diagnostics = proc.communicate(timeout=5)
+            assert b"fixture-reader" not in diagnostics and b"fixture-jit" not in diagnostics
+            with live_state() as current:
+                state.clear()
+                state.update(current)
+
+    def reads(n):
+        return lambda s: sum(c[0] == "ci-build-worker" for c in s["calls"]) >= n
+
+    def sent():
+        return alerts.read_text().splitlines() if alerts.exists() else []
+
+    # Healthy: an idle pool that keeps reading its empty queue stays quiet past the threshold.
+    with deploy_serving():
+        until("first read", reads(1))
+        for n in (2, 3):
+            advance(3600)
+            until("idle read", reads(n))
+    assert not sent()
+
+    # The 2026-12-05 stall: the reader refuses an installation that can see a public repository.
+    refused = ["curl", "https://api.github.com/installation/repositories?per_page=100"]
+    state.update(installed=[a, b, "hwhh/public"])
+    with deploy_serving():
+        # A second refusal means the first one has started the stall.
+        until("refused installation", lambda s: s["calls"].count(refused) > 1)
+        advance(3500)
+        until("retries under the threshold", lambda s: s["calls"].count(refused) > 3)
+        assert not sent()
+        advance(100)
+        until("stall alert", lambda _: sent())
+        with live_state() as current:
+            current.pop("installed")
+        until("recovery", lambda _: len(sent()) == 2)
+    stall, recovery = sent()
+    assert "stalled" in stall and "unexpected repositories" in stall and "recovered" in recovery
+
+    # A full host skips queue reads. With no pool worker running, that alone is a stall.
+    state.update(queue=[{**job(a, 9), "runner_label": "ci-deploy-vm-02"}], mem_gib=6, cpus=20)
+    with deploy_serving():
+        # A second capacity read means the first full-host scan has finished and started the stall.
+        until("full host", lambda s: ["free", "-b"] in s["calls"])
+        advance(30)
+        until("second full-host read", lambda s: s["calls"].count(["free", "-b"]) > 1)
+        advance(3600)
+        until("capacity stall", lambda _: len(sent()) == 3)
+        assert "no capacity" in sent()[2]
+        # Its worker starts but never takes the job, which stays queued: a stall after another hour.
+        with live_state() as current:
+            current["mem_gib"] = 7
+        advance(30)
+        until("admission and recovery", lambda s: len(s["units"]) == 1 and len(sent()) == 4)
+        advance(3600)
+        until("queued job stall", lambda _: len(sent()) == 5)
+        assert "job 9 is queued" in sent()[4]
+    for path in deploy_jobs.iterdir():
+        complete(path)
+    call("drain", deploy=True)
+    state.pop("deploy")
+    print("ci-fresh-pool: stall alerts fire after an hour of no progress, recover, and stay quiet when healthy")
     print("ci-fresh-pool: queue order, two sibling grants, cancellation, restart, readiness and capacity passed")
 PY
