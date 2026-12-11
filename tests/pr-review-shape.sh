@@ -470,6 +470,12 @@ head_step="$(step_named 'Resolve the current PR head')"
 check "the current head comes from the API" contains "$head_step" 'gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha'
 check "the head is resolved before the gate" test "$(basename "$head_step")" '<' "$(basename "$gate")"
 
+bash "$ROOT/scripts/extract-inline-block.sh" "$WORKFLOW" 'REVIEW PROMPT' 2>/dev/null | tr -s '[:space:]' ' ' > "$TMP/review-prompt"
+prompt_once() { test "$(grep -oF -- "$1" "$TMP/review-prompt" | wc -l)" -eq 1; }
+check "the review prompt bars implausible inputs from blocking, exactly once" prompt_once 'plausible bad input to it'
+check "the review prompt says an excluded input cannot block, exactly once" prompt_once 'cannot block unless the PR or task names it'
+check "the review prompt downgrades a remaining defect that fails the bar, exactly once" prompt_once 'whose defect remains but fails this bar is `downgraded`'
+check "the review prompt keeps out-of-purpose input advice in the summary" prompt_once 'out-of-purpose input advice belongs'
 check "every third-party action is pinned by SHA" test -z "$(grep -hE '^[[:space:]]*(- )?uses:' "$WORKFLOW" | grep -vE '@[0-9a-f]{40}( |$)|uses: \./\.shipyard-self/')"
 check "every testable block is present once" bash -c '
   for block in "PIN-ONLY DETECTOR" "PIN REACHABILITY" "REVIEW FINDINGS PUBLISHER" "REVIEW GATE" "REVIEW SIZING" "REVIEW ROUTER" "REVIEW LEASE" "CODEX VERDICT" "REVIEW MERGE" "REVIEW HISTORY" "REVIEW COMPARISON" "REVIEW PROMPT" "REVIEW ADJUDICATION" "REVIEW VERDICT VALIDATOR" "REVIEW HISTORY FRESHNESS" "REVIEW CI EVIDENCE" "REVIEW ANSWER PUBLISHER" "REVIEW STICKY" "REVIEW STICKY FORMAT"; do
