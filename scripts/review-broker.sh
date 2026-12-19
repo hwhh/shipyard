@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The credential broker container ci-broker on the CI box (docs/REVIEW_BROKER.md). Run as sysmgr (incus-admin), no sudo.
-#   review-broker.sh install | bind | status | rollback
+#   review-broker.sh install | configure-claude | disable-claude | bind | status | rollback
 set -euo pipefail
 umask 077
 
@@ -182,7 +182,7 @@ write_files() {
     buildPinFile: "\($etc)/build-producer.sha", sourceConfigFile: "\($etc)/source-app.json", tokenFile: "\($etc)/token", slotKeyFile: "\($etc)/slot.key",
     node: "/opt/node/bin/node", probe: "\($opt)/probe-review-providers.mjs",
     probeConfigs: {claude: "\($etc)/probe-claude.json", codex: "\($etc)/probe-codex.json"},
-    codexAuth: "\($home)/.codex/auth.json", stateDir: "/var/lib/shipyard-broker"}' > "$WORK/broker.json"
+    claudeTokenFile: "\($etc)/claude-setup-token", codexAuth: "\($home)/.codex/auth.json", stateDir: "/var/lib/shipyard-broker"}' > "$WORK/broker.json"
   cat > "$WORK/shipyard-broker.service" <<EOF
 [Unit]
 Description=Shipyard review credential broker
@@ -275,6 +275,7 @@ do_install() {
   push "$REPO/scripts/build-source-access.mjs" "$OPT/build-source-access.mjs" 0 0 0644
   push "$REPO/scripts/review-group-peers.rb" "$OPT/review-group-peers.rb" 0 0 0644
   push "$REPO/scripts/review-source-access.mjs" "$OPT/review-source-access.mjs" 0 0 0644
+  push "$REPO/scripts/claude-setup-token.mjs" "$OPT/claude-setup-token.mjs" 0 0 0644
   push "$REPO/scripts/review-broker.mjs" "$OPT/review-broker.mjs" 0 0 0644
   push "$REPO/scripts/probe-review-providers.mjs" "$OPT/probe-review-providers.mjs" 0 0 0644
 
@@ -322,6 +323,31 @@ configure_source() {
   fi
   bx mv -f -- "$stage" "$ETC/source-app.json"
   echo "review-broker: source App configured"
+}
+
+# The inference token has its own lifecycle, independent of the provider logins and Codex lease.
+configure_claude() {
+  [ "$#" = 0 ] || die "configure-claude takes no arguments"
+  command -v node > /dev/null || die "node is required to validate the Claude setup token"
+  node "$REPO/scripts/claude-setup-token.mjs" "$CFG/claude-setup-token" > "$WORK/claude-setup-token" ||
+    die "Claude setup token was not changed"
+  preflight
+  [ "$(host_config)" = all ] || die "install the broker before configuring Claude"
+  broker_ids
+  local stage="$ETC/claude-setup-token.${WORK##*/}"
+  if ! push "$WORK/claude-setup-token" "$stage" 0 "$BGID" 0640 || ! bx mv -fT -- "$stage" "$ETC/claude-setup-token"; then
+    bx rm -f -- "$stage"
+    die "Claude setup token was not changed"
+  fi
+  echo "review-broker: Claude setup token configured"
+}
+
+disable_claude() {
+  [ "$#" = 0 ] || die "disable-claude takes no arguments"
+  preflight
+  [ "$(host_config)" = all ] || die "install the broker before configuring Claude"
+  bx rm -f -- "$ETC/claude-setup-token"
+  echo "review-broker: Claude setup token disabled"
 }
 
 configure_build() {
@@ -476,11 +502,13 @@ do_rollback() {
 case "${1:-}" in
   install) do_install ;;
   configure-source) shift; configure_source "$@" ;;
+  configure-claude) shift; configure_claude "$@" ;;
+  disable-claude) shift; disable_claude "$@" ;;
   configure-build) shift; configure_build "$@" ;;
   disable-build) shift; disable_build "$@" ;;
   source-identity) shift; source_identity "$@" ;;
   bind) do_bind ;;
   status) do_status ;;
   rollback) do_rollback ;;
-  *) echo "usage: review-broker.sh install|configure-source|configure-build|disable-build|source-identity|bind|status|rollback" >&2; exit 1 ;;
+  *) echo "usage: review-broker.sh install|configure-source|configure-build|disable-build|configure-claude|disable-claude|source-identity|bind|status|rollback" >&2; exit 1 ;;
 esac

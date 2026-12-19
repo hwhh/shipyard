@@ -17,7 +17,7 @@ exec docker run --rm --interactive --network none --read-only --tmpfs /tmp:exec 
   --volume "$PWD/scripts:/opt/shipyard-broker/scripts:ro" --workdir /opt/shipyard-broker \
   "$fixture_image" \
   sh -c 'node --check scripts/review-broker.mjs && node --input-type=module' <<'JS'
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, renameSync, linkSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, renameSync, linkSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -31,7 +31,8 @@ const dir = mkdtempSync(join(tmpdir(), 'shipyard-broker-test-'));
 const entry = resolve('scripts/review-broker.mjs');
 const port = 18765, plog = join(dir, 'probe.log'), store = join(dir, 'auth.json'), state = join(dir, 'state');
 const token = 'a1'.repeat(32), slotKey = 'b2'.repeat(32);
-const canaries = [token, slotKey, 'RT_OLD_CANARY', 'AT_OLD_CANARY', 'RT_NEW_CANARY', 'PROBE_STDOUT_CANARY'];
+const claudeToken = 'sk-ant-oat01-' + 'canary'.repeat(5), claudeTokenFile = join(dir, 'claude-setup-token');
+const canaries = [token, slotKey, claudeToken, 'RT_OLD_CANARY', 'AT_OLD_CANARY', 'RT_NEW_CANARY', 'PROBE_STDOUT_CANARY'];
 const oldAuth = JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { id_token: 'x', access_token: 'AT_OLD_CANARY', refresh_token: 'RT_OLD_CANARY', account_id: 'acct-1' }, last_refresh: '2026-11-01T00:00:00Z' }, null, 2);
 const newAuth = (edit = () => {}) => { const a = JSON.parse(oldAuth); a.tokens.refresh_token = 'RT_NEW_CANARY'; a.last_refresh = '2026-11-05T00:00:00Z'; edit(a); return JSON.stringify(a, null, 2); };
 const quotaOf = (p) => ({ state: 'reported', windows: [{ kind: p, usedPercent: 35, state: 'ok' }] });
@@ -62,7 +63,7 @@ const buildOrigins = {
   'example-org/apiserver': { id: '1006', peer: 'example-org/AppFour', peerId: 1005 },
 };
 writeFileSync(originsFile, JSON.stringify(buildOrigins));
-const config = { policyRepo: 'example-org/policy-repo', reviewPolicyRepo: 'example-org/review-policy', buildOrigins: originsFile, listen: { host: '127.0.0.1', port }, tokenFile: join(dir, 'token'), slotKeyFile: join(dir, 'slotkey'), node: process.execPath, probe: fake, probeConfigs: { claude: join(dir, 'claude.cfg'), codex: join(dir, 'codex.cfg') }, codexAuth: store, stateDir: state };
+const config = { policyRepo: 'example-org/policy-repo', reviewPolicyRepo: 'example-org/review-policy', buildOrigins: originsFile, listen: { host: '127.0.0.1', port }, tokenFile: join(dir, 'token'), slotKeyFile: join(dir, 'slotkey'), node: process.execPath, probe: fake, probeConfigs: { claude: join(dir, 'claude.cfg'), codex: join(dir, 'codex.cfg') }, codexAuth: store, stateDir: state, claudeTokenFile };
 const cfgPath = join(dir, 'config.json');
 writeFileSync(cfgPath, JSON.stringify(config));
 const starts = (p) => readFileSync(plog, 'utf8').split('\n').filter((l) => l === `${p} start`).length;
@@ -89,7 +90,7 @@ function http(method, path, { body, auth = token, key, raw } = {}) {
     const q = request({ host: '127.0.0.1', port, method, path, headers, agent: false }, (res) => {
       const chunks = [];
       res.on('data', (d) => chunks.push(d));
-      res.on('end', () => { const buf = Buffer.concat(chunks); let json; try { json = JSON.parse(buf); } catch {} count++; r({ status: res.statusCode, buf, json, type: res.headers['content-type'] }); });
+      res.on('end', () => { const buf = Buffer.concat(chunks); let json; try { json = JSON.parse(buf); } catch {} count++; r({ status: res.statusCode, buf, json, type: res.headers['content-type'], cache: res.headers['cache-control'] }); });
     });
     q.on('error', j);
     q.end(data);
@@ -141,7 +142,7 @@ try {
       assert.equal((await http('GET', '/nope', { auth })).status, 401);
       assert.equal((await http('GET', '/CANARY_PATH_xyz?slot=appfour-1', { auth })).status, 401);
     }
-    assert.match(s.stderr(), /GET \(unknown\) slot=appfour-1 401/);
+    assert.match(s.stderr(), /GET \(unknown\) 401/);
     assert.ok(!s.stderr().includes('CANARY_PATH'), 'logged an unauthenticated path');
     assert.equal(readFileSync(plog, 'utf8'), '', 'unauthenticated request probed');
     assert.equal(existsSync(join(state, 'lease.json')), false, 'unauthenticated request leased');
@@ -499,7 +500,46 @@ try {
   const source = (repositories, auth = origin) => http('POST', '/source/token', { auth, body: { repositories } });
   const broker = await start(['--import', preload]);
   try {
+    // Readiness and retrieval require a signed guest origin; they never exercise the full provider login.
+    const claude = (method, auth = origin, path = '/claude/token') => http(method, path, { auth });
+    const denied = async (method, auth, status) => {
+      const r = await claude(method, auth);
+      assert.equal(r.status, status);
+      assert.equal(r.cache, 'no-store');
+      noSecrets(r.buf.toString());
+      if (method === 'HEAD') assert.equal(r.buf.length, 0);
+    };
+    for (const method of ['GET', 'HEAD']) await denied(method, origin, 503);
+    writeFileSync(claudeTokenFile, claudeToken + '\n');
+    const ready = await claude('HEAD');
+    assert.equal(ready.status, 204); assert.equal(ready.buf.length, 0); assert.equal(ready.cache, 'no-store');
+    const retrieved = await claude('GET');
+    assert.equal(retrieved.status, 200); assert.equal(retrieved.type, 'text/plain'); assert.equal(retrieved.cache, 'no-store');
+    assert.ok(retrieved.buf.equals(Buffer.from(claudeToken)), 'retrieval changed token bytes');
+    assert.equal((await claude('POST')).status, 405);
+    for (const method of ['GET', 'HEAD']) {
+      await denied(method, token, 403);
+      for (const auth of [null, 'bad', origin.replace('.17.', '.18.'), jwt()]) await denied(method, auth, 401);
+    }
+    assert.equal((await claude('GET', origin, '/claude/token?slot=' + claudeToken)).status, 200);
+    assert.equal((await claude('GET', origin, '/not-a-route?slot=' + claudeToken)).status, 404);
+    for (const bad of ['', 'sk-ant-api03-' + 'a'.repeat(64), 'sk-ant-oat01-short', claudeToken + '\n\n', claudeToken + '\r\n',
+      ' ' + claudeToken, claudeToken + ' ', claudeToken + '\u0000', claudeToken + '\u2028', 'sk-ant-oat01-' + 'a'.repeat(4097)]) {
+      writeFileSync(claudeTokenFile, bad);
+      for (const method of ['GET', 'HEAD']) await denied(method, origin, 503);
+    }
+    rmSync(claudeTokenFile);
+    symlinkSync(store, claudeTokenFile);
+    for (const method of ['GET', 'HEAD']) await denied(method, origin, 503);
+    rmSync(claudeTokenFile);
+    writeFileSync(claudeTokenFile, claudeToken);
+    assert.ok((await claude('GET')).buf.equals(Buffer.from(claudeToken)), 'unterminated token not returned');
+    assert.equal((await claude('HEAD', enroll('example-org/ungrouped', 21))).status, 204);
     assert.equal((await lease(undefined, { auth: origin })).status, 200);
+    // Removing the file disables issuance immediately, including while Codex is leased.
+    rmSync(claudeTokenFile);
+    for (const method of ['GET', 'HEAD']) await denied(method, origin, 503);
+    assert.equal(await holder(), 'fresh-appfour-1-a1b2c3');
     assert.equal((await http('GET', '/usage', { auth: origin })).status, 200);
     // The longest slug issuance accepts must still authenticate: the verifier's bound derives from the same limits.
     assert.equal((await http('GET', '/usage', { auth: enroll('example-org/' + 'a'.repeat(100), 30) })).status, 200, 'maximum-length slug');
@@ -646,6 +686,23 @@ try {
   } catch (e) { console.error('review broker test failed:', String(e.message).slice(0, 400)); throw e;
   } finally { await broker.stop(); await new Promise(r => upstream.close(r)); }
 
+  // A replacement signing key revokes all old guest credentials, even after issuance is enabled again.
+  const rotated = 'd4'.repeat(32); canaries.push(rotated);
+  writeFileSync(config.slotKeyFile, rotated + '\n');
+  const newOrigin = enroll('example-org/origin', 17);
+  await fresh(async () => {
+    for (const enabled of [false, true]) {
+      if (enabled) writeFileSync(claudeTokenFile, claudeToken);
+      for (const method of ['GET', 'HEAD']) {
+        const old = await http(method, '/claude/token', { auth: origin });
+        assert.equal(old.status, 401); noSecrets(old.buf.toString());
+      }
+      assert.equal((await http('HEAD', '/claude/token', { auth: newOrigin })).status, enabled ? 204 : 503);
+    }
+    assert.ok((await http('GET', '/claude/token', { auth: newOrigin })).buf.equals(Buffer.from(claudeToken)));
+  });
+  rmSync(claudeTokenFile);
+  writeFileSync(config.slotKeyFile, slotKey + '\n');
   // 15. config problems exit 2 before listening
   const exit2 = (cfg, why) => {
     writeFileSync(join(dir, 'bad.json'), typeof cfg === 'string' ? cfg : JSON.stringify(cfg));
