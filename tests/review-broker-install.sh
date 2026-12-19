@@ -34,7 +34,7 @@ printf 'node-fixture\n' > "$FIX/node"
 SCRIPT="$T/repo/scripts/review-broker.sh"
 sed "s/^NODE_SHA=.*/NODE_SHA=$(hash "$FIX/node")/" "$ROOT/scripts/review-broker.sh" > "$SCRIPT"
 cp -R "$ROOT/scripts/broker-oidc" "$T/repo/scripts/"
-cp "$ROOT/scripts/build-source-access.mjs" "$ROOT/scripts/check-broker-inputs.mjs" "$ROOT/scripts/review-broker.mjs" "$ROOT/scripts/review-source-access.mjs" "$ROOT/scripts/review-group-peers.rb" "$ROOT/scripts/probe-review-providers.mjs" "$T/repo/scripts/"
+cp "$ROOT/scripts/claude-setup-token.mjs" "$ROOT/scripts/build-source-access.mjs" "$ROOT/scripts/check-broker-inputs.mjs" "$ROOT/scripts/review-broker.mjs" "$ROOT/scripts/review-source-access.mjs" "$ROOT/scripts/review-group-peers.rb" "$ROOT/scripts/probe-review-providers.mjs" "$T/repo/scripts/"
 const() { sed -n "s/^$1=//p" "$ROOT/scripts/review-broker.sh"; }
 SDK_SHA=$(const SDK_SHA) CLAUDE_SHA=$(const CLAUDE_SHA) CODEX_SHA=$(const CODEX_SHA) CLAUDE_BINDING=$(const CLAUDE_BINDING) CODEX_BINDING=$(const CODEX_BINDING)
 export SDK_SHA CLAUDE_SHA CODEX_SHA CLAUDE_BINDING CODEX_BINDING
@@ -162,8 +162,8 @@ case "$1 ${2:-}" in
       "sha256sum "*/sdk.mjs) [ "${FAKE_BAD_BIN:-}" = sdk.mjs ] && echo "wrong  $2" || echo "$SDK_SHA  $2" ;;
       "cat "*/claude-agent-sdk/package.json) jq -nc --arg v "${FAKE_SDK_VERSION:-0.3.296}" '{version:$v}' ;;
       "sha256sum "*/codex) [ "${FAKE_BAD_BIN:-}" = codex ] && echo "${CODEX_SHA%?}0  $2" || echo "$CODEX_SHA  $2" ;;
-      "mv -f -- /etc/shipyard-broker/source-app."*|"mv -f -- /etc/shipyard-broker/build-producer."*) mv "$S/fs$4" "$S/fs$5" ;;
-      "rm -f -- /etc/shipyard-broker/source-app."*|"rm -f -- /etc/shipyard-broker/build-producer.sha") rm -f "$S/fs$4" ;;
+      "mv -f -- /etc/shipyard-broker/source-app."*|"mv -f -- /etc/shipyard-broker/build-producer."*|"mv -fT -- /etc/shipyard-broker/claude-setup-token."*) mv "$S/fs$4" "$S/fs$5" ;;
+      "rm -f -- /etc/shipyard-broker/source-app."*|"rm -f -- /etc/shipyard-broker/build-producer.sha"|"rm -f -- /etc/shipyard-broker/claude-setup-token"*) rm -f "$S/fs$4" ;;
       "/opt/node/bin/node /opt/shipyard-broker/review-source-access.mjs check-config "*)
         jq -e '.clientId == "123" and .installation == 456 and .privateKey == "fixture-data"' "$S/fs$4" >/dev/null ;;
       "/opt/node/bin/node /opt/shipyard-broker/review-source-access.mjs identity "*)
@@ -268,7 +268,7 @@ called 'install -d -o 0 -g 998 -m 0750 /etc/shipyard-broker && install -d -o 999
 cmp -s "$FIX/node" "$S/fs/tmp/node.tgz" || fail "pushed node differs from the verified download"
 meta "/etc/shipyard-broker/token 0 998 0640"; meta "/etc/shipyard-broker/slot.key 0 998 0640"
 meta "/etc/shipyard-broker/broker.json 0 998 0640"; meta "/etc/systemd/system/shipyard-broker.service 0 0 0644"
-meta "/opt/shipyard-broker/review-broker.mjs 0 0 0644"; meta "/opt/shipyard-broker/probe-review-providers.mjs 0 0 0644"
+meta "/opt/shipyard-broker/claude-setup-token.mjs 0 0 0644"; meta "/opt/shipyard-broker/review-broker.mjs 0 0 0644"; meta "/opt/shipyard-broker/probe-review-providers.mjs 0 0 0644"
 cmp -s "$ROOT/scripts/review-broker.mjs" "$S/fs/opt/shipyard-broker/review-broker.mjs" || fail "review-broker.mjs differs"
 cmp -s "$HOME/.config/shipyard-broker/build-origins.json" "$S/fs/etc/shipyard-broker/build-origins.json" || fail "build origins differ from the operator's file"
 meta "/etc/shipyard-broker/build-origins.json 0 998 0640"
@@ -283,7 +283,7 @@ cmp -s "$CFG/broker-token" "$CFG/broker-admin.key" && fail "token and slot key a
 jq -e '. == {listen:{host:"127.0.0.1",port:8787},policyRepo:"example-org/policy-repo",reviewPolicyRepo:"example-org/review-policy",buildOrigins:"/etc/shipyard-broker/build-origins.json",buildPinFile:"/etc/shipyard-broker/build-producer.sha",sourceConfigFile:"/etc/shipyard-broker/source-app.json",tokenFile:"/etc/shipyard-broker/token",slotKeyFile:"/etc/shipyard-broker/slot.key",
   node:"/opt/node/bin/node",probe:"/opt/shipyard-broker/probe-review-providers.mjs",
   probeConfigs:{claude:"/etc/shipyard-broker/probe-claude.json",codex:"/etc/shipyard-broker/probe-codex.json"},
-  codexAuth:"'"$BH"'/.codex/auth.json",stateDir:"/var/lib/shipyard-broker"}' "$S/fs/etc/shipyard-broker/broker.json" > /dev/null ||
+  claudeTokenFile:"/etc/shipyard-broker/claude-setup-token",codexAuth:"'"$BH"'/.codex/auth.json",stateDir:"/var/lib/shipyard-broker"}' "$S/fs/etc/shipyard-broker/broker.json" > /dev/null ||
   fail "broker.json: $(cat "$S/fs/etc/shipyard-broker/broker.json")"
 U=$S/fs/etc/systemd/system/shipyard-broker.service
 for l in User=broker 'ExecStart=/opt/node/bin/node /opt/shipyard-broker/review-broker.mjs /etc/shipyard-broker/broker.json' \
@@ -354,6 +354,45 @@ ok install
 [ "$(cat "$PIN")" = "$sha" ] || fail "reinstall replaced the build pin"
 ok disable-build; not_called 'systemctl|source-app|lease.json'
 [ ! -e "$PIN" ] || fail "build pin survived disable"
+
+# Claude issuance uses a separate owner-only file, never the full login or Codex lease.
+CLAUDE_INPUT="$CFG/claude-setup-token"
+CLAUDE_STORE="$S/fs/etc/shipyard-broker/claude-setup-token"
+[ ! -e "$CLAUDE_STORE" ] || fail "install enabled Claude issuance"
+ko configure-claude; not_called '^incus'
+setup_fixture='sk-ant-oat01-canary-fixture-only-token-value'
+printf '%s\n' "$setup_fixture" > "$CLAUDE_INPUT"
+chmod 0644 "$CLAUDE_INPUT"
+ko configure-claude; not_called '^incus'; said 'mode 0600'
+chmod 0600 "$CLAUDE_INPUT"
+mv "$CLAUDE_INPUT" "$T/real-token"; ln -s "$T/real-token" "$CLAUDE_INPUT"
+ko configure-claude; not_called '^incus'
+rm "$CLAUDE_INPUT"; mv "$T/real-token" "$CLAUDE_INPUT"
+ok configure-claude
+not_called 'systemctl|lease.json|source-app|build-producer'
+grep -qE '^/etc/shipyard-broker/claude-setup-token\.[^ ]+ 0 998 0640$' "$S/meta" || fail "Claude token staging ownership"
+before '^incus file push .*claude-setup-token\.' '^incus exec .* mv -fT -- /etc/shipyard-broker/claude-setup-token\.'
+[ "$(cat "$CLAUDE_STORE")" = "$setup_fixture" ] || fail "setup token was not stored"
+! grep -qF "$setup_fixture" "$CALLS" "$T/out" || fail "setup token leaked"
+for bad in 'sk-ant-oat01-short' "$setup_fixture " "$setup_fixture"$'\n\n' "$setup_fixture"$'\r\n'; do
+  printf '%s' "$bad" > "$CLAUDE_INPUT"
+  ko configure-claude; not_called '^incus'
+  [ "$(cat "$CLAUDE_STORE")" = "$setup_fixture" ] || fail "invalid token replaced the store"
+  ! grep -qF "$setup_fixture" "$CALLS" "$T/out" || fail "invalid setup token leaked"
+done
+printf '%s' "$setup_fixture-replacement" > "$CLAUDE_INPUT"
+ok configure-claude
+[ "$(cat "$CLAUDE_STORE")" = "$setup_fixture-replacement" ] || fail "replacement token was not stored"
+ok install
+[ "$(cat "$CLAUDE_STORE")" = "$setup_fixture-replacement" ] || fail "reinstall replaced token"
+# A held lease must not prevent disabling Claude or be affected by it.
+LEASE="$S/fs/var/lib/shipyard-broker/lease.json"
+mkdir -p "$(dirname "$LEASE")"; printf '%s' '{"holder":"fresh-held-1"}' > "$LEASE"
+ko disable-claude extra; not_called '^incus'
+ok disable-claude; not_called 'systemctl|lease.json|source-app|build-producer'
+[ ! -e "$CLAUDE_STORE" ] || fail "Claude token survived disable"
+[ -e "$LEASE" ] || fail "Codex lease was removed"
+! grep -qF "$setup_fixture" "$CALLS" "$T/out" || fail "setup token leaked"
 
 # Malformed operator inputs change nothing, before pending credentials, provisioning or a runtime swap, on a running install...
 installed

@@ -2,24 +2,26 @@
 
 The broker holds the owner's two subscription logins (Claude and Codex) for the fresh review lane on ci-box-1.example.com. It
 reports their usage, and it hands the Codex login to one review job at a time: the ChatGPT refresh token rotates, so
-two concurrent users would invalidate each other. For private peer source, it signs GitHub App requests and gives a review job a fresh, one-hour installation token. It runs unprivileged in its own Incus container, `ci-broker`.
+two concurrent users would invalidate each other. A separate owner-managed Claude setup token supplies inference for protected review jobs. For private peer source, it signs GitHub App requests and gives a review job a fresh, one-hour installation token. It runs unprivileged in its own Incus container, `ci-broker`.
 
 - Server: `scripts/review-broker.mjs`. The source issuer uses Ruby/Psych to parse the central YAML groups. Usage comes from `scripts/probe-review-providers.mjs`
   (docs/REVIEW_POOL_CAPABILITIES.md).
-- Installer: `scripts/review-broker.sh install | bind | status | rollback`, run as sysmgr on ci-box-1.example.com.
+- Installer: `scripts/review-broker.sh install | configure-claude | disable-claude | bind | status | rollback`, run as sysmgr on ci-box-1.example.com.
 - Client: the fresh job worker, `scripts/ci-fresh-job.sh` (`broker()`), and the review jobs in the guests.
 
 ## HTTP contract
 
 Every route needs `Authorization: Bearer <token>`. Host-only routes also need `X-Shipyard-Slot-Key: <slot key>`.
 The host uses the shared bearer and slot key together. Guests can use either the existing shared bearer or their own
-repository-bound bearer for provider requests. Reviewer source requests require a repository-bound bearer. Build requests require a GitHub Actions OIDC bearer.
+repository-bound bearer for usage and Codex leases. Claude token retrieval and reviewer source requests require a repository-bound bearer. Build requests require a GitHub Actions OIDC bearer.
 
 | Route | Who | Answer |
 | --- | --- | --- |
 | `POST /build/token` `{"repository":"example-org/peer-lib","operation":"pull-metadata"}` | vetted build job | 200 with `{token,expires_at}` for one approved private repository. |
 | `POST /source/token` `{"repositories":["example-org/peer"]}` | enrolled guest | 200 with `{token,expires_at}`. Each token has Contents read and Pull requests read on precisely the requested private peers. |
 | `GET /usage` | host, guests | `{schema:1, observedAt, providers:{claude:{quota}, codex:{quota, lease:{held}}}}`. Probes are cached 60 s, one in flight per provider; a failed probe makes only that provider `unknown`. While Codex is leased its quota is `unknown/leased`. |
+| `GET /claude/token` | enrolled guest | 200 with the inference-only setup token, as plain text without a newline. |
+| `HEAD /claude/token` | enrolled guest | 204 without a body when the same token is available and valid. |
 | `POST /codex/lease` `{holder:"fresh-…"}` | guests | 200 with the stored `auth.json` bytes and the lease persisted first; 409 while held. No TTL. |
 | `GET /codex/lease?slot=<slot>` | host | `{holder}`, `null` when free. |
 | `POST /codex/settle` `{slot, holder, auth}` | host | A non-holder is ignored. `auth:null` releases. A refreshed `auth.json` (ChatGPT mode, string tokens, same `account_id`, `last_refresh` not older) replaces the store atomically, keeping `.bak`; bad guest data is refused but still releases. An unreadable store answers 500 and keeps the lease, so the host keeps the guest. |
@@ -36,7 +38,41 @@ that the configured installation cannot serve that name. Check the repository na
 Other configuration, policy and GitHub failures return `403 source_denied`. Adding a peer requires editing its
 central group and approving that repository in the App installation.
 
-The server logs route names and status codes. It sets `Cache-Control: no-store` on responses.
+The server logs route names and status codes. Only a successful host lease lookup logs its slot. It sets `Cache-Control: no-store` on responses.
+
+## Claude inference access
+
+The full Claude login stays in the broker for the usage probe. Claude review jobs receive only the inference token from
+`claude setup-token`. Source enrollment signs a repository identity even for a caller without a review group. Both
+`GET` and `HEAD /claude/token` reject a shared bearer with 403 and missing, invalid, or build OIDC credentials with 401.
+An authorized request returns 503 `store_unavailable` when issuance is disabled or its file is missing or malformed.
+The readiness check validates the local token format. Provider acceptance is proved by a substantive Claude review.
+
+To provision or deliberately replace the token, first deploy the reviewed broker with `scripts/review-broker.sh install`.
+As sysmgr on the CI box, place the token privately in `~/.config/shipyard-fresh/claude-setup-token`, as an owner-owned
+regular file with mode 0600. The input accepts a single `sk-ant-oat01-` token followed by 24 to 4096 letters, digits,
+underscores or hyphens, optionally terminated by one LF. Run `scripts/review-broker.sh configure-claude` without arguments.
+It validates a private snapshot and atomically replaces `/etc/shipyard-broker/claude-setup-token` (root:broker, 0640).
+Install preserves the token store. Securely remove the owner staging copy after provisioning. Each authenticated request
+reads the current file without caching. No service restart or Codex lease change is needed to configure or disable issuance.
+
+Verify the deployed route with an enrolled identity (HEAD 204, GET 200 with the expected token, and a denied request
+401 without an identity or 403 for the shared bearer) without displaying the credential. Install and provision before
+repinning a consumer to the broker-authenticated workflow. Enroll all consumer identities and prove a substantive Claude
+review before removing each consumer's previous review-environment token. A pin-only PR cannot prove inference.
+
+`review-broker.sh disable-claude` removes the broker's token file while Codex leases and quota probes continue. It stops
+new issuance but cannot recall a setup token already retrieved. If a setup token is exposed, disable issuance, have the
+owner revoke the exposed token with Claude and verify its rejection without logging it, securely dispose of any staging
+copy, and configure a replacement.
+
+If a repository-bound bearer is exposed, disable Claude issuance and have the owner revoke the inference token as above.
+Let active Codex leases settle and use `review-broker.sh rollback` followed by `install`, which creates a new host slot
+key and shared bearer, installs them in the broker and restarts it. Prove that the previous guest bearer receives 401
+while the new store is unavailable (a newly signed identity receives 503). Configure the replacement inference token,
+re-enroll all callers through the normal HEAD-verified setup, and prove again that the old bearer receives 401 and the
+new bearer receives HEAD 204. Securely dispose of the superseded host keys and old token copies after successful rotation.
+Re-enrolling a single repository with the same slot key produces the same bearer and cannot revoke a compromised bearer.
 
 ## Build access
 
@@ -106,6 +142,7 @@ In `~sysmgr/.config/shipyard-fresh/`, 0600:
 
 - `broker-token`: the shared host bearer, also accepted from previously enrolled review jobs for provider usage and leases.
 - `broker-admin.key`: the host-only slot key. A domain-separated HMAC under this key binds each guest identity to the canonical GitHub repository name and immutable ID.
+- `claude-setup-token`: the owner-placed inference setup token during configuration. The installed broker reads its own protected copy.
 - `review-source-app.pem`: the owner-placed RSA private key for the dedicated source App.
 - `broker-url`: written last by `install`, after the live check passes.
 

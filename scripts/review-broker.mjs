@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Credential broker for the fresh review lane: provider usage, and one serialized Codex lease.
+// Credential broker for the fresh review lane: provider usage, Claude setup tokens, and one serialized Codex lease.
 //   node review-broker.mjs <config.json>
 // Secrets come from files named in the config, never argv or env, and are never logged.
 import { readFileSync, writeFileSync, openSync, fsyncSync, closeSync, renameSync, unlinkSync, copyFileSync, chmodSync, statSync } from 'node:fs';
@@ -11,8 +11,9 @@ import { dirname, isAbsolute, join } from 'node:path';
 
 import { buildOrigin, buildToken, loadBuildOrigins } from './build-source-access.mjs';
 import { configurePolicy, configureReviewPolicy, guestOrigin, sourceToken } from './review-source-access.mjs';
+import { readClaudeSetupToken } from './claude-setup-token.mjs';
 
-const ROUTES = { '/build/token': ['POST'], '/source/token': ['POST'], '/usage': ['GET'], '/codex/lease': ['GET', 'POST'], '/codex/settle': ['POST'] };
+const ROUTES = { '/build/token': ['POST'], '/source/token': ['POST'], '/usage': ['GET'], '/claude/token': ['GET', 'HEAD'], '/codex/lease': ['GET', 'POST'], '/codex/settle': ['POST'] };
 const MAX_BODY = 262144, MAX_AUTH = 65536, CACHE_MS = 60000, PROBE_MS = 60000;
 const HOLDER = /^fresh-[a-z0-9-]{1,80}$/, SLOT = /^[a-z0-9-]{1,80}$/;
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -25,7 +26,7 @@ function startup(path) {
   if (!object(c)) bad('not an object');
   const abs = (v) => typeof v === 'string' && isAbsolute(v);
   if (!object(c.listen) || typeof c.listen.host !== 'string' || !c.listen.host || !Number.isInteger(c.listen.port) || c.listen.port < 1 || c.listen.port > 65535) bad('listen');
-  for (const k of ['tokenFile', 'slotKeyFile', 'node', 'probe', 'codexAuth', 'stateDir']) if (!abs(c[k])) bad(k);
+  for (const k of ['tokenFile', 'slotKeyFile', 'node', 'probe', 'codexAuth', 'stateDir', 'claudeTokenFile']) if (!abs(c[k])) bad(k);
   try { configurePolicy(c.policyRepo); } catch { bad('policyRepo'); }
   try { configureReviewPolicy(c.reviewPolicyRepo); } catch { bad('reviewPolicyRepo'); }
   if (!abs(c.buildOrigins)) bad('buildOrigins');
@@ -190,6 +191,12 @@ async function route(req, url) {
   if (!methods) return [404, { error: 'not_found' }];
   if (!methods.includes(req.method)) return [405, { error: 'method_not_allowed' }];
   if (url.pathname === '/usage') return usage();
+  if (url.pathname === '/claude/token') {
+    if (!origin) return [403, { error: 'source_identity_required' }];
+    let setup;
+    try { setup = readClaudeSetupToken(cfg.claudeTokenFile); } catch { return [503, { error: 'store_unavailable' }]; }
+    return req.method === 'HEAD' ? [204, null] : [200, Buffer.from(setup), 'text/plain'];
+  }
   const host = req.method === 'GET' || url.pathname === '/codex/settle';
   if (url.pathname === '/source/token' && !origin) return [403, { error: 'source_identity_required' }];
   if (host && (!shared || !same(req.headers['x-shipyard-slot-key'], slotKey))) return [403, { error: 'forbidden' }];
@@ -215,7 +222,7 @@ async function handle(req, res) {
       [status, body] = [500, { error: 'internal' }];
     }
   }
-  const slot = url?.pathname === '/build/token' ? null : url?.searchParams.get('slot') ?? null;
+  const slot = url?.pathname === '/codex/lease' && req.method === 'GET' && status === 200 ? url.searchParams.get('slot') : null;
   // The target is client data: only a known route name and a valid slot are logged.
   const name = !url ? '(bad target)' : ROUTES[url.pathname] ? url.pathname : '(unknown)';
   const target = `${name}${slot !== null && SLOT.test(slot) ? ` slot=${slot}` : ''}`;
