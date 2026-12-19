@@ -357,6 +357,16 @@ shape_mutant "prints Codex's stderr" '2> "$RUNNER_TEMP/codex.stderr"' '2>&1'
 shape_mutant "gives the fallback another input" $'        timeout-minutes: 22\n        uses: anthropics/claude-code-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc # v1.0.248\n        with:\n' $'        timeout-minutes: 22\n        uses: anthropics/claude-code-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc # v1.0.248\n        with:\n          allowed_tools: Bash\n'
 shape_mutant "removes the pin-only guard from the lease" $'        id: lease\n        # Codex goes first, or second after a Claude review that produced nothing.\n        if: ${{ steps.scope.outputs.pin_only != \'true\' && ' $'        id: lease\n        # Codex goes first, or second after a Claude review that produced nothing.\n        if: ${{ '
 shape_mutant "removes the pin-only guard from the sizing" $'        id: size\n        if: ${{ steps.scope.outputs.pin_only != \'true\' }}' $'        id: size'
+shape_mutant "Claude auth runs on pin-only changes" "steps.scope.outputs.pin_only != 'true' && (steps.route.outputs.first == 'claude' || steps.route.outputs.second == 'claude')" "(steps.route.outputs.first == 'claude' || steps.route.outputs.second == 'claude')"
+shape_mutant "Claude auth skips fallback routes" "(steps.route.outputs.first == 'claude' || steps.route.outputs.second == 'claude')" "steps.route.outputs.first == 'claude'"
+shape_mutant "Claude auth failure blocks Codex fallback" $'        continue-on-error: true\n        timeout-minutes: 1\n        env:' $'        continue-on-error: false\n        timeout-minutes: 1\n        env:'
+shape_mutant "Claude primary uses legacy secret" 'claude_code_oauth_token: ${{ steps.claude_auth.outputs.token }}' 'claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}'
+workflow_mutant "Claude fallback uses legacy secret" pr-review-shape "$WORKFLOW" replace_last 'claude_code_oauth_token: ${{ steps.claude_auth.outputs.token }}' 'claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}'
+shape_mutant "Claude primary starts without authentication" " && steps.claude_auth.outcome == 'success' && steps.claude_auth.outputs.token != ''" ""
+workflow_mutant "Claude fallback starts without authentication" pr-review-shape "$WORKFLOW" replace_last " && steps.claude_auth.outcome == 'success' && steps.claude_auth.outputs.token != ''" ""
+shape_mutant "Claude auth exposes a shared environment credential" 'echo "token=$token" >> "$GITHUB_OUTPUT"' $'echo "token=$token" >> "$GITHUB_OUTPUT"\n          echo "CLAUDE_SETUP_TOKEN=$token" >> "$GITHUB_ENV"'
+shape_mutant "Claude auth writes output before masking" $'          echo "::add-mask::$token"\n          echo "token=$token" >> "$GITHUB_OUTPUT"' $'          echo "token=$token" >> "$GITHUB_OUTPUT"\n          echo "::add-mask::$token"'
+shape_mutant "Claude merge no longer receives the canary" 'CLAUDE_SETUP_TOKEN: ${{ steps.claude_auth.outputs.token }}' 'CLAUDE_SETUP_TOKEN: ""'
 shape_mutant "names the Claude step as the verdict" $'        id: review\n        if: ${{ steps.scope.outputs.pin_only != \'true\' }}\n        continue-on-error: true   # a missing verdict' $'        id: merge\n        if: ${{ steps.scope.outputs.pin_only != \'true\' }}\n        continue-on-error: true   # a missing verdict'
 shape_mutant "leases for any runner" '[[ "${RUNNER_NAME:-}" =~ ^fresh-[a-z0-9-]{1,80}$ ]]' '[[ "${RUNNER_NAME:-}" =~ ^.*$ ]]'
 
@@ -404,6 +414,8 @@ bash "$ROOT/scripts/extract-inline-block.sh" "$WORKFLOW" "REVIEW SIZING" > "$TMP
 router_text="$(<"$TMP/router")"
 merge_text="$(<"$TMP/merge")"
 sizing_text="$(<"$TMP/sizing")"
+bash "$ROOT/scripts/extract-inline-block.sh" "$WORKFLOW" "CLAUDE AUTH" > "$TMP/claude-auth" || exit 1
+claude_auth_text="$(<"$TMP/claude-auth")"
 bash "$ROOT/scripts/extract-inline-block.sh" "$WORKFLOW" "REVIEW LEASE" > "$TMP/lease" || exit 1
 bash "$ROOT/scripts/extract-inline-block.sh" "$WORKFLOW" "CODEX VERDICT" > "$TMP/verdict" || exit 1
 lease_text="$(<"$TMP/lease")"
@@ -426,7 +438,23 @@ router_mutant "swaps the Claude model" 'claude_model=claude-opus-5-5' 'claude_mo
 router_mutant "lowers the Claude effort" 'claude_effort=xhigh' 'claude_effort=high'
 router_mutant "swaps the Codex model" 'codex_model=gpt-6.1-sol' 'codex_model=gpt-6-astra'
 router_mutant "lowers the Codex effort" 'codex_effort=xhigh' 'codex_effort=high'
+claude_auth_mutant() { block_mutant "Claude auth: $1" review-router CLAUDE_AUTH_SCRIPT "$claude_auth_text" replace_first "$2" "$3"; }
+claude_auth_mutant "accepts a foreign origin" '!bearer?.startsWith(expected) || !/^[\w-]{43}$/.test(bearer.slice(expected.length))' '!/[\w-]{43}$/.test(bearer || "")'
+claude_auth_mutant "accepts a non-repository identity" '!bearer?.startsWith(expected) || !/^[\w-]{43}$/.test(bearer.slice(expected.length))' 'false'
+claude_auth_mutant "accepts a broker error response" '[ "$status" = 200 ] || unavailable "broker denied credential or is unavailable"' 'true'
+claude_auth_mutant "accepts trailing newline" "fs.readFileSync(file, 'latin1')" "fs.readFileSync(file, 'latin1').trimEnd()"
+claude_auth_mutant "accepts a short token" '{24,4096}$/.test(token)' '{1,4096}$/.test(token)'
+claude_auth_mutant "accepts invalid token bytes" 'if (!/^sk[-]ant[-]oat01[-][A-Za-z0-9_-]{24,4096}$/.test(token)) process.exit(1);' ''
+claude_auth_mutant "loads curl config" 'curl --disable -sS' 'curl -sS'
+claude_auth_mutant "omits transport size cap" '--max-filesize 4109 ' ''
+claude_auth_mutant "omits transport time cap" '--max-time 30 ' ''
+claude_auth_mutant "uses proxy" "--noproxy '*' " ''
+claude_auth_mutant "follows redirect" 'curl --disable -sS' 'curl --disable -sSL'
+claude_auth_mutant "writes body world-readable" 'umask 077' 'umask 022'
+claude_auth_mutant "masks no setup token" 'echo "::add-mask::$token"' 'true'
+claude_auth_mutant "leaves temporary credential behind" "trap 'rm -rf -- \"\$tmp\"' EXIT" 'true'
 merge_mutant() { block_mutant "merge: $1" review-router MERGE_SCRIPT "$merge_text" replace_first "$2" "$3"; }
+merge_mutant "ignores Claude setup token canary" '"${CLAUDE_SETUP_TOKEN:-}" > "$tmp/tokens"' '"" > "$tmp/tokens"'
 merge_mutant "drops the leak canary" 'grep -qF -f "$tmp/canaries" "$text" || found=$?' 'found=1'
 merge_mutant "checks only the raw verdict" 'for text in "$verdict" "$tmp/strings"; do' 'for text in "$verdict"; do'
 merge_mutant "fails open on a grep error" '*) reject "the leak check failed (grep exited $found)" ;;' '*) ;;'
