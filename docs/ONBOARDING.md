@@ -3,7 +3,7 @@
 `bootstrap-project.sh` generates PR gates, on-prem review, and release workflows for your
 stack. It pins each generated Shipyard caller to the exact commit at Shipyard's `main` when
 you run it. Bootstrap needs HTTPS Git read access to Shipyard. If your checkout uses SSH,
-run `gh auth setup-git` once with your authorized GitHub login. Add `--setup-review` to provision
+run `gh auth setup-git` once with your authorized GitHub login. Add `--setup-review --enroll-broker` to provision
 the private repository’s review environment during generation. Use the standalone command below
 for existing checkouts.
 
@@ -18,7 +18,7 @@ $S/bootstrap-project.sh --path ~/Projects/myapp --stack expo-yarn \
     --context-repo example-org/myapp-backend --push          # omit --push to write files locally
 
 # 2. Configure the protected review environment and supply the missing inputs below.
-$S/setup-review-environment.sh --path ~/Projects/myapp --repo example-org/myapp
+$S/setup-review-environment.sh --path ~/Projects/myapp --repo example-org/myapp --enroll-broker
 #    Restrict the production environment to the default branch and place the release credentials there.
 
 # 3. Merge the onboarding PR by hand.
@@ -175,21 +175,20 @@ centrally. [GitHub App key lifecycle](https://docs.github.com/en/apps/creating-g
 with a single deployment policy for the **branch** `main`. Run this as the repository owner
 using the GitHub CLI. The script checks the checkout’s GitHub origin, repository name, privacy,
 default branch and admin access before creating the environment. It then reports missing names.
-Routine setup retains existing credentials and protection rules. Use `--enroll-source` to replace
-the broker credential for a grouped reviewer. An existing environment with a broader policy requires the owner to correct its deployment branches first. If creation stops before
+Routine setup retains existing credentials and protection rules. Use `--enroll-broker` to create or replace
+the origin-bound broker credential for every reviewer, grouped or standalone. An existing environment with a broader policy requires the owner to correct its deployment branches first. If creation stops before
 the branch rule is added, add the `main` branch rule in Settings → Environments → review and rerun.
 
-For a new grouped reviewer, configure the source App on the broker first. Enrollment requires
-Node.js, the owner's GitHub CLI login and SSH access to `ci-box-1.example.com`. Keep the three
-owner-supplied files outside the project checkout, with the complete PEM for the pin reader.
+Configure the [broker's central Claude setup token](REVIEW_BROKER.md#claude-inference-access) first, and the source App for grouped reviewers.
+Enrollment requires Node.js, the owner's GitHub CLI login and SSH access to `ci-box-1.example.com`.
+Keep the four owner-supplied files outside the project checkout, with the complete PEM for the pin reader.
 Python 3 checks their physical paths and requires a single hard link per file. With `--push`,
 bootstrap commits only the files it generated. [Broker setup](REVIEW_BROKER.md#owner-steps-in-order)
 
 
 ```bash
 $S/bootstrap-project.sh --path ~/Projects/myapp --stack expo-yarn --repo example-org/myapp \
-  --setup-review --enroll-source \
-  --input CLAUDE_CODE_OAUTH_TOKEN /secure/review/claude-token \
+  --setup-review --enroll-broker \
   --input SHIPYARD_APP_PRIVATE_KEY /secure/review/pin-reader.pem \
   --input SHIPYARD_APP_CLIENT_ID /secure/review/pin-reader-client-id \
   --input SHIPYARD_REVIEW_POLICY_REPO /secure/review/policy-repo \
@@ -203,21 +202,24 @@ private `owner/name` line, for example `example-org/review-policy`. `broker-url`
 stored value wins over the file, and setup (and `--check`) fails while either variable is missing or malformed.
 
 For an existing reviewer, use the standalone entry point. It verifies the private origin and
-immutable GitHub repository ID. The host derives a bearer specific to that origin. Setup requests
-one token for all direct peers, verifies their default commits and pull-list access, and uses the
+immutable GitHub repository ID. The host derives a bearer specific to that origin. Setup verifies
+central Claude readiness with an authenticated HEAD request that returns no credential. If there are
+direct peers, setup requests a source token for them, verifies their default commits and pull-list access, and uses the
 owner login to identify a real PR in each repository that has one. It matches each selected PR's
 App-readable API head to its Git ref. After these checks pass, setup places the same bearer in
 the protected `SHIPYARD_REVIEW_BROKER_TOKEN` secret. One setup should run at a time per repository.
 
 ```bash
-$S/setup-review-environment.sh --path ~/Projects/myapp --repo example-org/myapp --enroll-source
+$S/setup-review-environment.sh --path ~/Projects/myapp --repo example-org/myapp --enroll-broker
 ```
 
 If enrollment names an unavailable repository, check its current name and open GitHub **Settings →
 Applications → Installed GitHub Apps → Configure** for the review source App. Select the named
 private repository and save, then rerun. Keep Contents and Pull requests at Read. An ambiguous
 broker denial requires checking the installation, signing configuration and current group on the broker.
-Use `--check` to verify existing protection and credential names without writing. Add
+Use `--check` to verify existing protection and credential names without writing. GitHub does not
+return secret values, so this cannot establish that a stored broker credential is origin-bound or accepted.
+Rerun `--enroll-broker` before adopting a new broker-authenticated pin. Add
 `--require-group` to require a peer at current reviewed Shipyard main. Combined bootstrap verifies
 that main matches its generated pin. A source-only group member needs no reviewer environment.
 
@@ -225,12 +227,11 @@ The reviewer uses the following entries.
 
 | Kind | Name | Value |
 |---|---|---|
-| secret | `CLAUDE_CODE_OAUTH_TOKEN` | `claude setup-token`; the reviewer's credential |
 | variable | `SHIPYARD_APP_CLIENT_ID` | client id (`Iv…`) of the read-only Shipyard GitHub App |
 | secret | `SHIPYARD_APP_PRIVATE_KEY` | that App's private key |
-| secret | `SHIPYARD_REVIEW_BROKER_TOKEN` | the origin-bound identity placed by `--enroll-source` |
+| secret | `SHIPYARD_REVIEW_BROKER_TOKEN` | the origin-bound identity placed by `--enroll-broker` |
 
-The generated caller passes the three reviewer secrets by name, plus the optional `FIXER_TOKEN` for resolving threads. The called job selects the protected `review` environment, where those values take precedence. [GitHub reusable workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
+The generated caller passes the two required reviewer secrets by name, plus the optional `FIXER_TOKEN` for resolving threads. The called job selects the protected `review` environment, where those values take precedence. [GitHub reusable workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
 
 Add the private repo to the deployment repo's `ci-fresh-repos.json` and install the updated membership on
 `ci-box-1.example.com`. Add the new repo to the queue App installation, which has Actions read for the
@@ -255,8 +256,10 @@ The Shipyard pin-reader App needs **Contents: Read** only and is installed on `h
 is on the App's settings page). The job mints one short-lived token for Shipyard to verify the pins in every PR, and,
 for a PR that needs shared source, a second one scoped to the policy repository alone. With either value missing the
 `ci / claude-review` check fails with a named error; it never falls back to a review without the pin check.
-If you enable the optional auto-fixer or bug sweep, set a repository-level
-`CLAUDE_CODE_OAUTH_TOKEN` too. Those jobs do not use the `review` environment.
+Protected reviews receive Claude authentication from the broker. After migrating an existing pinned
+caller and proving a substantive Claude review, remove its obsolete `CLAUDE_CODE_OAUTH_TOKEN`
+from the review environment. If you enable the optional auto-fixer or bug sweep, set a repository-level
+`CLAUDE_CODE_OAUTH_TOKEN`. Those jobs do not use the `review` environment.
 
 ## Swift: the macOS gate problem
 

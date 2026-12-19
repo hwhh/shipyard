@@ -54,7 +54,8 @@ name. Deploy secrets go in the repo's protected `production` environment, which 
 (`--env` checks that the environment exists on every repo before setting anything):
 
 ```bash
-scripts/set-secret.sh CLAUDE_CODE_OAUTH_TOKEN example-org/app-one example-org/web-dashboard   # from `claude setup-token` (Max plan)
+# Optional auto-fixer / bug sweep, if enabled. Protected reviews use the broker (ONBOARDING.md).
+scripts/set-secret.sh CLAUDE_CODE_OAUTH_TOKEN example-org/app-one example-org/web-dashboard
 # Deploy secrets, only on the repo(s) that deploy:
 scripts/set-secret.sh EXPO_TOKEN --env production example-org/mobile-app
 scripts/set-secret.sh CLOUDFLARE_API_TOKEN --env production example-org/landing-site

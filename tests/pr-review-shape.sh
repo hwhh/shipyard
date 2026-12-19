@@ -514,7 +514,7 @@ consumer_permissions() {
 
 consumer_secrets() {
   ruby -ryaml -e '
-    expected = %w[CLAUDE_CODE_OAUTH_TOKEN SHIPYARD_APP_PRIVATE_KEY SHIPYARD_REVIEW_BROKER_TOKEN FIXER_TOKEN]
+    expected = %w[SHIPYARD_APP_PRIVATE_KEY SHIPYARD_REVIEW_BROKER_TOKEN FIXER_TOKEN]
       .to_h { |name| [name, "${{ secrets.#{name} }}"] }
     exit(YAML.safe_load(STDIN.read).dig("jobs", "ci", "secrets") == expected)
   ' < "$1"

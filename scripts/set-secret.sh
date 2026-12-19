@@ -6,16 +6,16 @@
 # Personal accounts have NO account-wide / org-level Actions secret — Actions secrets are
 # per-repo (or per-org). So "set it for my whole account" means fanning out to every repo.
 #
+# Optional auto-fixer and bug-sweep access (only on the repos that enable them):
 #   ./set-secret.sh CLAUDE_CODE_OAUTH_TOKEN example-org/app-one example-org/app-two   # explicit repos
-#   ./set-secret.sh CLAUDE_CODE_OAUTH_TOKEN --all hwhh                            # every PRIVATE non-archived repo
-#   ./set-secret.sh CLAUDE_CODE_OAUTH_TOKEN --all hwhh --include-public           # ... include public (NOT advised for creds)
 #
 # `--env <environment>` (before the repos) sets a GitHub environment secret instead. Every repo's
 # environment is checked first; if any is missing nothing is set. The value is read from a pipe too,
 # so it can come from another host without touching argv or disk (quote the remote path so `~`
 # expands there, not here):
 #
-#   ssh ci-box 'cat ~/.config/shipyard-fresh/broker-token; echo' | ./set-secret.sh SHIPYARD_REVIEW_BROKER_TOKEN --env review hwhh/a hwhh/b
+# For protected reviewer access use setup-review-environment.sh --enroll-broker for each
+# repo. Its origin-bound identity cannot be shared with another repository.
 #
 # Safety: a secret on a repo is readable by that repo's workflows. NEVER put a credential
 # on public repos — their (and forks') workflows can read it. `--all` is PRIVATE-only by
