@@ -13,8 +13,8 @@ export function readClaudeSetupToken(file, ownerOnly = false) {
     if (ownerOnly && (info.uid !== process.getuid() || (info.mode & 0o7777) !== 0o600)) throw Error();
     const text = readFileSync(fd, 'latin1');
     const token = text.endsWith('\n') ? text.slice(0, -1) : text;
-    // JS's $ also matches before a final line terminator; require the entire token to match.
-    if (SETUP_TOKEN.exec(token)?.[0] !== token) throw Error();
+    // Without the multiline flag, the anchors require the entire token to match.
+    if (!SETUP_TOKEN.test(token)) throw Error();
     return token;
   } finally { closeSync(fd); }
 }
