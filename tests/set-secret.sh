@@ -92,6 +92,10 @@ doc="$(sed -n 's/^#   \(ssh ci-box .*\)$/\1/p' "$SCRIPT")"
 case "$doc" in "ssh ci-box 'cat ~/"*"' | "*) ;; *) fail "remote path not quoted: $doc" ;; esac
 : > "$T/argv"; : > "$T/stdin"
 (cd "$T" && eval "${doc//.\/set-secret.sh/bash $SCRIPT}") 2>/dev/null
-[ "$(cat "$T/ssh-argv")" = "2:ci-box cat ~/.config/shipyard-fresh/broker-token; echo" ] || fail "ssh argv: $(cat "$T/ssh-argv")"
-grep -qx "secret set SHIPYARD_REVIEW_BROKER_TOKEN -R hwhh/a --env review|$SECRET" "$T/stdin" || fail "pipe did not set"
+[ "$(cat "$T/ssh-argv")" = "2:ci-box cat ~/.config/release/expo-token; echo" ] || fail "ssh argv: $(cat "$T/ssh-argv")"
+for repo in example-org/app-one example-org/app-two; do
+  grep -qx "api repos/$repo/environments/production" "$T/argv" || fail "pipe did not check environment on $repo"
+  grep -qx "secret set EXPO_TOKEN -R $repo --env production|$SECRET" "$T/stdin" || fail "pipe did not set on $repo"
+done
+! grep -q "$SECRET" "$T/argv" "$T/ssh-argv" || fail "pipe value in argv"
 echo "set-secret tests passed"

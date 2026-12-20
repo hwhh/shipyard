@@ -12,7 +12,8 @@
 # `--env <environment>` (before the repos) sets a GitHub environment secret instead. Every repo's
 # environment is checked first; if any is missing nothing is set. The value is read from a pipe too,
 # so it can come from another host without touching argv or disk (quote the remote path so `~`
-# expands there, not here):
+# expands there, not here). For apps that share an Expo release credential:
+#   ssh ci-box 'cat ~/.config/release/expo-token; echo' | ./set-secret.sh EXPO_TOKEN --env production example-org/app-one example-org/app-two
 #
 # For protected reviewer access use setup-review-environment.sh --enroll-broker for each
 # repo. Its origin-bound identity cannot be shared with another repository.
