@@ -68,8 +68,10 @@ scripts/bootstrap-project.sh --path ~/Projects/myapp --stack expo-yarn --push
 #    stacks: python-uv | expo-npm | expo-yarn | java-gradle | static-cfpages | node-spa
 #            swift-vapor | swift-spm
 
-# 2. Secrets (prompts once, hidden; never echoed)
-scripts/set-secret.sh CLAUDE_CODE_OAUTH_TOKEN example-org/myapp   # + EXPO_TOKEN / FIXER_TOKEN / … per stack
+# 2. Protected reviewer enrollment (see ONBOARDING.md for the required inputs)
+scripts/setup-review-environment.sh --path ~/Projects/myapp --repo example-org/myapp --enroll-broker
+# Optional separate auto-fixer / bug sweep credential, if enabled:
+scripts/set-secret.sh CLAUDE_CODE_OAUTH_TOKEN example-org/myapp
 
 # 3. Merge the onboarding PR (a human clicks Merge), then:
 scripts/setup-ruleset.sh example-org/myapp --allow-auto-merge     # prepare for consumer enrollment

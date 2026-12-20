@@ -5,10 +5,10 @@ set -euo pipefail
 export GH_HOST=github.com GH_DEBUG='' GH_PROMPT_DISABLED=1
 
 die() { echo "error: $*" >&2; exit 1; }
-usage() { die "setup-review-environment.sh --path DIR --repo OWNER/REPO [--check | --enroll-source] [--require-group] [--input NAME FILE]..."; }
-path_dir='' repo='' check=0 require_group=0 enroll_source=0
-names=(CLAUDE_CODE_OAUTH_TOKEN SHIPYARD_APP_PRIVATE_KEY SHIPYARD_REVIEW_BROKER_TOKEN SHIPYARD_APP_CLIENT_ID SHIPYARD_REVIEW_POLICY_REPO SHIPYARD_REVIEW_BROKER_URL)
-files=('' '' '' '' '' '')
+usage() { die "setup-review-environment.sh --path DIR --repo OWNER/REPO [--check | --enroll-broker] [--require-group] [--input NAME FILE]..."; }
+path_dir='' repo='' check=0 require_group=0 enroll_broker=0
+names=(SHIPYARD_APP_PRIVATE_KEY SHIPYARD_REVIEW_BROKER_TOKEN SHIPYARD_APP_CLIENT_ID SHIPYARD_REVIEW_POLICY_REPO SHIPYARD_REVIEW_BROKER_URL)
+files=('' '' '' '' '')
 is_variable() { [[ $1 == SHIPYARD_APP_CLIENT_ID || $1 == SHIPYARD_REVIEW_POLICY_REPO || $1 == SHIPYARD_REVIEW_BROKER_URL ]]; }
 # The workflow hands this to the source action, whose check this mirrors: http(s)://host[:port], nothing else.
 broker_url_re='^https?://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])(:[1-9][0-9]{0,4})?$'
@@ -19,7 +19,7 @@ while (($#)); do
     --path) path_dir=${2:?missing path}; shift 2 ;;
     --repo) repo=${2:?missing repo}; shift 2 ;;
     --check) check=1; shift ;;
-    --enroll-source) enroll_source=1; require_group=1; shift ;;
+    --enroll-broker) enroll_broker=1; shift ;;
     --require-group) require_group=1; shift ;;
     --input)
       (($# >= 3)) || usage
@@ -30,11 +30,11 @@ while (($#)); do
   esac
 done
 [[ -n $path_dir && $repo =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ && ${repo#*/} != . && ${repo#*/} != .. ]] || usage
-if [[ $enroll_source == 1 && ( $check == 1 || -n ${files[2]} ) ]]; then
-  die "--enroll-source derives the broker credential and requires setup mode"
+if [[ $enroll_broker == 1 && ( $check == 1 || -n ${files[1]} ) ]]; then
+  die "--enroll-broker derives the broker credential and requires setup mode"
 fi
-if [[ $enroll_source == 1 ]]; then
-  [[ -n ${SHIPYARD_REVIEW_HOST:-} ]] || die "--enroll-source needs SHIPYARD_REVIEW_HOST set to the review pool's SSH destination"
+if [[ $enroll_broker == 1 ]]; then
+  [[ -n ${SHIPYARD_REVIEW_HOST:-} ]] || die "--enroll-broker needs SHIPYARD_REVIEW_HOST set to the review pool's SSH destination"
   # [user@]host or bare IPv6, never an ssh option: the same rule as rollout-consumers.sh.
   [[ $SHIPYARD_REVIEW_HOST =~ ^([A-Za-z0-9_][A-Za-z0-9_.-]*@)?([A-Za-z0-9][A-Za-z0-9.-]*|[0-9A-Fa-f]*:[0-9A-Fa-f:]*)$ ]] ||
     die "SHIPYARD_REVIEW_HOST must be a plain [user@]host or bare IPv6 SSH destination"
@@ -49,19 +49,19 @@ done
 # Validate the policy slug before any GitHub call can create the environment or its branch rule.
 # Exactly one slug line, an optional final newline and nothing else (no NUL, extra lines or spaces).
 policy_repo=''
-if [[ -n ${files[4]} ]]; then
-  [[ -f ${files[4]} && -s ${files[4]} && -r ${files[4]} ]] || die "expected a readable, nonempty file for SHIPYARD_REVIEW_POLICY_REPO"
-  policy_repo=$(<"${files[4]}")
+if [[ -n ${files[3]} ]]; then
+  [[ -f ${files[3]} && -s ${files[3]} && -r ${files[3]} ]] || die "expected a readable, nonempty file for SHIPYARD_REVIEW_POLICY_REPO"
+  policy_repo=$(<"${files[3]}")
   [[ $policy_repo =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ && ${policy_repo#*/} != . && ${policy_repo#*/} != .. ]] &&
-    { cmp -s "${files[4]}" <(printf '%s' "$policy_repo") || cmp -s "${files[4]}" <(printf '%s\n' "$policy_repo"); } ||
+    { cmp -s "${files[3]}" <(printf '%s' "$policy_repo") || cmp -s "${files[3]}" <(printf '%s\n' "$policy_repo"); } ||
     die "SHIPYARD_REVIEW_POLICY_REPO must be a single owner/name repository slug line"
 fi
 broker_url=''
-if [[ -n ${files[5]} ]]; then
-  [[ -f ${files[5]} && -s ${files[5]} && -r ${files[5]} ]] || die "expected a readable, nonempty file for SHIPYARD_REVIEW_BROKER_URL"
-  broker_url=$(<"${files[5]}")
+if [[ -n ${files[4]} ]]; then
+  [[ -f ${files[4]} && -s ${files[4]} && -r ${files[4]} ]] || die "expected a readable, nonempty file for SHIPYARD_REVIEW_BROKER_URL"
+  broker_url=$(<"${files[4]}")
   broker_url_ok "$broker_url" &&
-    { cmp -s "${files[5]}" <(printf '%s' "$broker_url") || cmp -s "${files[5]}" <(printf '%s\n' "$broker_url"); } ||
+    { cmp -s "${files[4]}" <(printf '%s' "$broker_url") || cmp -s "${files[4]}" <(printf '%s\n' "$broker_url"); } ||
     die "SHIPYARD_REVIEW_BROKER_URL must be a single http(s)://host[:port] line"
 fi
 script_dir=$(cd "$(dirname "$0")" && pwd)
@@ -145,6 +145,21 @@ else
   echo "No registered review peers at $pin."
 fi
 
+if [[ $enroll_broker == 1 ]]; then
+  id=$(jq -er '.id | select(type == "number" and . > 0 and . <= 9007199254740991 and floor == .)' <<< "$metadata") ||
+    die "cannot confirm GitHub repository ID"
+  [[ $id =~ ^[1-9][0-9]*$ ]] || die "invalid GitHub repository ID"
+  # Only the checked slug and numeric ID enter the remote shell. Keep the returned credential
+  # in this shell until the issuer and all private peers have accepted it.
+  identity=$(ssh -T -o BatchMode=yes "$SHIPYARD_REVIEW_HOST" "shipyard-ci/broker/scripts/review-broker.sh source-identity $repo $id") ||
+    die "could not derive an identity on $SHIPYARD_REVIEW_HOST"
+  peer_args=()
+  if [[ -n $peers ]]; then
+    while IFS= read -r peer; do peer_args+=("$peer"); done <<< "$peers"
+  fi
+  printf '%s\n' "$identity" | SHIPYARD_REVIEW_POLICY_REPO=$policy_repo SHIPYARD_REVIEW_BROKER_URL=$broker_url node "$script_dir/check-review-source.cjs" "$repo" "$id" ${peer_args[@]+"${peer_args[@]}"}
+fi
+
 if [[ -z $existing ]]; then
   [[ $check == 0 ]] || die "$repo has no review environment"
   api -X PUT "$env_api" -F 'deployment_branch_policy[protected_branches]=false' \
@@ -171,7 +186,7 @@ variables=$(jq -r '.[].name' <<< "$variables_json")
 missing=0 policy_note=''
 for i in "${!names[@]}"; do
   name=${names[i]}
-  if [[ $name == SHIPYARD_REVIEW_BROKER_TOKEN && $enroll_source == 1 ]]; then continue; fi
+  if [[ $name == SHIPYARD_REVIEW_BROKER_TOKEN && $enroll_broker == 1 ]]; then continue; fi
   existing=$secrets
   ! is_variable "$name" || existing=$variables
   if grep -Fxq "$name" <<< "$existing"; then
@@ -186,19 +201,7 @@ for i in "${!names[@]}"; do
     policy_note=" and $name"
   fi
 done
-if [[ $enroll_source == 1 ]]; then
-  [[ $missing == 0 ]] || exit 1
-  id=$(jq -er '.id | select(type == "number" and . > 0 and . <= 9007199254740991 and floor == .)' <<< "$metadata") ||
-    die "cannot confirm GitHub repository ID"
-  [[ $id =~ ^[1-9][0-9]*$ ]] || die "invalid GitHub repository ID"
-  # Only the checked slug and numeric ID enter the remote shell. Keep the returned credential
-  # in this shell until the issuer and all private peers have accepted it.
-  identity=$(ssh -T -o BatchMode=yes "$SHIPYARD_REVIEW_HOST" "shipyard-ci/broker/scripts/review-broker.sh source-identity $repo $id") ||
-    die "could not derive an identity on $SHIPYARD_REVIEW_HOST"
-  peer_args=()
-  while IFS= read -r peer; do peer_args+=("$peer"); done <<< "$peers"
-  printf '%s\n' "$identity" | SHIPYARD_REVIEW_POLICY_REPO=$policy_repo SHIPYARD_REVIEW_BROKER_URL=$broker_url node "$script_dir/check-review-source.cjs" "$repo" "$id" "${peer_args[@]}"
-fi
+if [[ $enroll_broker == 1 && $missing != 0 ]]; then exit 1; fi
 for i in "${!names[@]}"; do
   [[ -n ${files[i]} ]] || continue
   name=${names[i]}
@@ -219,7 +222,7 @@ for i in "${!names[@]}"; do
   gh "$kind" set "$name" -R "github.com/$repo" --env review < "${files[i]}" >/dev/null 2>&1 || die "could not set $name"
   echo "Set $name"
 done
-if [[ $enroll_source == 1 ]]; then
+if [[ $enroll_broker == 1 ]]; then
   printf '%s\n' "$identity" | gh secret set SHIPYARD_REVIEW_BROKER_TOKEN -R "github.com/$repo" --env review >/dev/null 2>&1 ||
     die "could not set SHIPYARD_REVIEW_BROKER_TOKEN"
   unset identity

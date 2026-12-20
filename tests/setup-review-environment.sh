@@ -83,7 +83,7 @@ reject() {
   if "$@" > "$T/out" 2>&1; then echo "unexpected success ($message)" >&2; exit 1; fi
   grep -Fq "$message" "$T/out" || { echo "missing diagnostic ($message)" >&2; cat "$T/out" >&2; exit 1; }
 }
-names=(CLAUDE_CODE_OAUTH_TOKEN SHIPYARD_APP_PRIVATE_KEY SHIPYARD_REVIEW_BROKER_TOKEN SHIPYARD_APP_CLIENT_ID SHIPYARD_REVIEW_POLICY_REPO SHIPYARD_REVIEW_BROKER_URL)
+names=(SHIPYARD_APP_PRIVATE_KEY SHIPYARD_REVIEW_BROKER_TOKEN SHIPYARD_APP_CLIENT_ID SHIPYARD_REVIEW_POLICY_REPO SHIPYARD_REVIEW_BROKER_URL)
 inputs=()
 for name in "${names[@]}"; do
   file="$T/input"
@@ -127,7 +127,8 @@ GROUP='- acme/other' reject 'no registered review peer' bootstrap --setup-review
 TEST_PIN=not-a-sha reject 'cannot confirm the head of example-org/review-policy' bootstrap --setup-review "${policy_arg[@]}"
 GROUP='- ../../invalid' reject 'cannot verify review groups' setup_env "${policy_arg[@]}"
 reject 'takes no credential inputs' setup_env --check "${inputs[@]}"
-reject 'setup-review-environment.sh --path' setup_env --input CLAUDE_CODE_OAUTH_TOKEN --check
+reject 'setup-review-environment.sh --path' setup_env --input SHIPYARD_APP_PRIVATE_KEY --check
+reject 'setup-review-environment.sh --path' setup_env --input CLAUDE_CODE_OAUTH_TOKEN "$T/input"
 reject 'setup-review-environment.sh --path' setup_env --input FIXER_TOKEN "$T/input"
 [[ ! -s "$T/writes" ]]
 
@@ -142,7 +143,7 @@ rm "$T/env"
 POLICY_STATUS=422 reject 'only the branch main' setup_env "${inputs[@]}"
 rm "$T/env"
 : > "$T/writes"
-reject 'Missing CLAUDE_CODE_OAUTH_TOKEN' setup_env "${policy_arg[@]}"
+reject 'Missing SHIPYARD_APP_PRIVATE_KEY' setup_env "${policy_arg[@]}"
 for name in "${names[@]}"; do
   [[ $name != SHIPYARD_REVIEW_POLICY_REPO && $name != SHIPYARD_REVIEW_BROKER_URL ]] || continue
   grep -Fxq "Missing $name" "$T/out"
@@ -151,7 +152,7 @@ done
 [[ $(cat "$T/writes") == $'create\npolicy\nvariable SHIPYARD_REVIEW_POLICY_REPO\nvariable SHIPYARD_REVIEW_BROKER_URL' ]]
 # GitHub rejected a duplicate create, but the desired rule exists. Verify it before proceeding.
 rm "$T/env"
-POLICY_STATUS=409 reject 'Missing CLAUDE_CODE_OAUTH_TOKEN' setup_env "${policy_arg[@]}"
+POLICY_STATUS=409 reject 'Missing SHIPYARD_APP_PRIVATE_KEY' setup_env "${policy_arg[@]}"
 : > "$T/writes"
 cp "$T/env" "$T/good-env"
 cp "$T/policies" "$T/good-policies"
@@ -166,7 +167,7 @@ for policy in '[{"branch_policies":[{"name":"main","type":"tag"}]}]' \
 done
 cp "$T/good-policies" "$T/policies"
 if DENY_LIST=variable setup_env "${inputs[@]}" > "$T/out" 2>&1; then exit 1; fi
-reject 'nonempty file for SHIPYARD_APP_PRIVATE_KEY' setup_env --input CLAUDE_CODE_OAUTH_TOKEN "$T/input" --input SHIPYARD_APP_PRIVATE_KEY "$T/absent"
+reject 'nonempty file for SHIPYARD_APP_PRIVATE_KEY' setup_env --input SHIPYARD_APP_PRIVATE_KEY "$T/absent"
 [[ ! -s "$T/writes" && ! -s "$T/secret" ]]
 # The action reads the policy through an installation token, so a public repository is refused before any write.
 POLICY_PRIVATE=false reject 'must be an existing private repository' setup_env "${inputs[@]}"
@@ -207,7 +208,7 @@ done
 cp "$T/variable" "$T/variable.keep"
 sed '/^SHIPYARD_REVIEW_BROKER_URL$/d' "$T/variable.keep" > "$T/variable"
 reject 'SHIPYARD_REVIEW_BROKER_URL is required' setup_env --check
-reject 'SHIPYARD_REVIEW_BROKER_URL is required' setup_env "${inputs[@]:0:15}"
+reject 'SHIPYARD_REVIEW_BROKER_URL is required' setup_env "${inputs[@]:0:12}"
 [[ ! -s "$T/writes" ]] || exit 1
 cp "$T/variable.keep" "$T/variable"
 for bad in $'http://broker.example.test:8787\n' '' 'ftp://broker.example.test' 'http://broker.example.test/path' 'http://user@broker.example.test' 'http://broker.example.test:0' 'http://broker.example.test:65536' 'http://[::1]:99999'; do
@@ -231,8 +232,8 @@ mv "$T/env.first" "$T/env"; mv "$T/policies.first" "$T/policies"
 bootstrap --setup-review --require-group "${inputs[@]}" > "$T/out" 2>&1
 grep -Fxq acme/library "$T/out"
 if grep -Fq 'fixture line' "$T/out"; then exit 1; fi
-# The earlier refusal runs already set the policy variable, so four credentials remain to write.
-[[ $(wc -l < "$T/writes") -eq 4 ]] || exit 1
+# The earlier refusal runs already set the policy variable, so three credentials remain to write.
+[[ $(wc -l < "$T/writes") -eq 3 ]] || exit 1
 : > "$T/writes"
 setup_env --require-group "${inputs[@]}" > /dev/null
 setup_env --check --require-group > "$T/out"
@@ -269,6 +270,11 @@ case "$5" in
   # Relative to the remote login's home, so it follows whichever account the review host destination names.
   'shipyard-ci/broker/scripts/review-broker.sh source-identity acme/demo 352')
     if [[ -e "$T/wrong-identity" ]]; then sed 's/^v1\.352\./v1.353./' "$T/candidate"; exit; fi
+    if [[ -e "$T/space-identity" ]]; then printf '%s \n' "$(cat "$T/candidate")"; exit; fi
+    if [[ -e "$T/cr-identity" ]]; then printf '%s\r\n' "$(cat "$T/candidate")"; exit; fi
+    if [[ -e "$T/shared-identity" ]]; then echo fixture-shared; exit; fi
+    if [[ -e "$T/foreign-slug" ]]; then sed 's/YWNtZS9kZW1v/YWNtZS9vdGhlcg/' "$T/candidate"; exit; fi
+    if [[ -e "$T/tampered-identity" ]]; then sed 's/aaa$/aab/' "$T/candidate"; exit; fi
     if [[ -e "$T/no-host" ]]; then cat "$T/candidate"; exit 1; fi
     cat "$T/candidate" ;;
   "curl "*) bash -c "$5" ;;
@@ -282,7 +288,16 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 auth=$(cat)
 url=${!#}
 status=200
-if [[ $url == http://broker.example.test:8787/source/token ]]; then
+echo "$url" >> "$here/curl-urls"
+if [[ $url == http://broker.example.test:8787/claude/token ]]; then
+  [[ " $* " == *' --head --output /dev/null '* && " $* " == *' --header @- '* ]]
+  [[ " $* " != *'Authorization:'* && " $* " != *'v1.352.'* ]]
+  status=204
+  if [[ "$auth" != "Authorization: Bearer $(cat "$here/candidate")" ]]; then status=401
+  elif [[ -e "$here/claude-disabled" ]]; then status=503
+  elif [[ -e "$here/claude-denied" ]]; then status=403
+  elif [[ -e "$here/claude-wrong-status" ]]; then status=200; fi
+elif [[ $url == http://broker.example.test:8787/source/token ]]; then
   [[ " $* " == *' --data-binary {"repositories":["acme/library"]} '* && "$auth" == "Authorization: Bearer $(cat "$here/candidate")" ]]
   if [[ -e "$here/no-install" ]]; then status=403; echo '{"error":"installation_unavailable","repository":"acme/library"}'
   elif [[ -e "$here/no-policy-install" ]]; then status=403; echo '{"error":"installation_unavailable","repository":"Example-Org/Review-Policy"}'
@@ -320,13 +335,13 @@ if [[ $* == *' ls-remote --exit-code https://github.com/acme/library.git '* ]]; 
 else exec "$(cat "$here/real-git")" "$@"; fi
 GIT
 chmod +x "$T/bin/"{ssh,curl,git}
-reject 'requires setup mode' setup_env --enroll-source --check
-reject 'requires setup mode' setup_env --enroll-source --input SHIPYARD_REVIEW_BROKER_TOKEN "$T/input"
-REPO_ID=null reject 'cannot confirm GitHub repository ID' setup_env --enroll-source
+reject 'requires setup mode' setup_env --enroll-broker --check
+reject 'requires setup mode' setup_env --enroll-broker --input SHIPYARD_REVIEW_BROKER_TOKEN "$T/input"
+REPO_ID=null reject 'cannot confirm GitHub repository ID' setup_env --enroll-broker
 # The enrollment host is required, plain and the only one used.
-(unset SHIPYARD_REVIEW_HOST; reject 'needs SHIPYARD_REVIEW_HOST' setup_env --enroll-source)
+(unset SHIPYARD_REVIEW_HOST; reject 'needs SHIPYARD_REVIEW_HOST' setup_env --enroll-broker)
 for bad in -oProxyCommand=x 'ops@' 'a b' 'ops@@host' 'host;id'; do
-  (export SHIPYARD_REVIEW_HOST="$bad"; reject 'SHIPYARD_REVIEW_HOST must be a plain' setup_env --enroll-source)
+  (export SHIPYARD_REVIEW_HOST="$bad"; reject 'SHIPYARD_REVIEW_HOST must be a plain' setup_env --enroll-broker)
 done
 [[ ! -s "$T/ssh-hosts" && ! -s "$T/writes" ]]
 # The operator preflight rejects a bad host itself, before any request leaves.
@@ -341,37 +356,72 @@ for bad in '' 'ftp://broker.example.test' 'http://u:p@broker.example.test' 'http
   grep -Fq 'review-broker-unavailable' "$T/out"
   [[ ! -s "$T/ssh-hosts" ]]
 done
-for item in 'wrong-identity:invalid-origin-identity' 'no-host:could not derive' 'no-install:installation-unavailable' 'no-policy-install:installation-unavailable' 'deny-pulls:pull-list-access-unavailable' \
+for item in 'wrong-identity:invalid-origin-identity' 'foreign-slug:invalid-origin-identity' 'space-identity:invalid-origin-identity' 'cr-identity:invalid-origin-identity' 'shared-identity:source-identity-required' 'tampered-identity:claude-auth-unavailable' 'claude-disabled:claude-auth-unavailable' 'claude-denied:claude-auth-unavailable' 'claude-wrong-status:claude-auth-unavailable' 'no-host:could not derive' 'no-install:installation-unavailable' 'no-policy-install:installation-unavailable' 'deny-pulls:pull-list-access-unavailable' \
     'hidden-pull:pull-not-found' 'moved-head:git-ref-mismatch'; do
   flag=${item%%:*}; touch "$T/$flag"
-  reject "${item#*:}" setup_env --enroll-source
+  : > "$T/curl-urls"
+  reject "${item#*:}" setup_env --enroll-broker
+  case $flag in
+    wrong-identity|foreign-slug|space-identity|cr-identity|shared-identity|no-host) [[ ! -s "$T/curl-urls" ]] ;;
+    tampered-identity|claude-disabled|claude-denied|claude-wrong-status) [[ $(cat "$T/curl-urls") == http://broker.example.test:8787/claude/token ]] ;;
+  esac
   if [[ $flag == no-install ]]; then grep -Fq 'select acme/library' "$T/out"; fi
   if [[ $flag == no-policy-install ]]; then grep -Fq 'select example-org/review-policy' "$T/out"; fi
   rm "$T/$flag"
 done
 # The preflight uses the resolved broker URL, not the shell's: a stale stored value must fail enrollment even
 # though the exported one works, and the broker secret is never replaced.
-if BROKER_STORED=http://stale.example.test:8787 setup_env --enroll-source > "$T/out" 2>&1; then echo "enrolled against a stale stored broker URL" >&2; exit 1; fi
+if BROKER_STORED=http://stale.example.test:8787 setup_env --enroll-broker > "$T/out" 2>&1; then echo "enrolled against a stale stored broker URL" >&2; exit 1; fi
 [[ ! -s "$T/writes" ]] || exit 1
 # A rejected grant also prevents other supplied credentials from being written during onboarding.
 cp "$T/secret" "$T/existing-secrets"
-sed '/^CLAUDE_CODE_OAUTH_TOKEN$/d' "$T/existing-secrets" > "$T/secret"
+sed '/^SHIPYARD_APP_PRIVATE_KEY$/d' "$T/existing-secrets" > "$T/secret"
 touch "$T/no-install"
-reject 'installation-unavailable' setup_env --enroll-source --input CLAUDE_CODE_OAUTH_TOKEN "$T/input"
+reject 'installation-unavailable' setup_env --enroll-broker --input SHIPYARD_APP_PRIVATE_KEY "$T/input"
 rm "$T/no-install"
 cp "$T/existing-secrets" "$T/secret"
 [[ ! -s "$T/writes" ]]
 : > "$T/ssh-hosts"
-bootstrap --setup-review --enroll-source > "$T/out" 2>&1
-# The identity request and the broker request both used the configured host.
-[[ $(wc -l < "$T/ssh-hosts") -eq 2 && $(sort -u "$T/ssh-hosts") == ops@review.example.com ]]
+bootstrap --setup-review --enroll-broker > "$T/out" 2>&1
+# The identity, Claude readiness, and peer grant requests used the configured host.
+[[ $(wc -l < "$T/ssh-hosts") -eq 3 && $(sort -u "$T/ssh-hosts") == ops@review.example.com ]]
 grep '^review-enrollment ' "$T/out" | cut -d' ' -f2- | jq -e '.repository=="acme/library" and .pull.number==23 and (.pull.sha|endswith("234"))' >/dev/null
 [[ $(cat "$T/writes") == 'secret SHIPYARD_REVIEW_BROKER_TOKEN' ]]
 if grep -qE 'v1\.352|fixture-issued' "$T/out"; then exit 1; fi
 touch "$T/empty-peer"
-setup_env --enroll-source > "$T/out"
+setup_env --enroll-broker > "$T/out"
 grep '^review-enrollment ' "$T/out" | cut -d' ' -f2- | jq -e '.pull==null' >/dev/null
 cmp -s "$T/env" "$T/protected-env"
+
+# A peerless origin needs its own central credential, but no private-source grant.
+: > "$T/writes"; : > "$T/curl-urls"; : > "$T/ssh-hosts"
+GROUP='- acme/other' setup_env --enroll-broker > "$T/out"
+[[ $(cat "$T/curl-urls") == http://broker.example.test:8787/claude/token ]]
+[[ $(wc -l < "$T/ssh-hosts") -eq 2 && $(cat "$T/writes") == 'secret SHIPYARD_REVIEW_BROKER_TOKEN' ]]
+! grep -qF 'review-enrollment ' "$T/out"
+: > "$T/writes"; : > "$T/ssh-hosts"; : > "$T/curl-urls"
+GROUP='- acme/other' reject 'no registered review peer' setup_env --enroll-broker --require-group
+[[ ! -s "$T/writes" && ! -s "$T/ssh-hosts" && ! -s "$T/curl-urls" ]]
+
+# Denied central readiness or denied peer grants on first enrollment must not even create the environment.
+cp "$T/env" "$T/env.before-enroll"; cp "$T/policies" "$T/policies.before-enroll"
+rm "$T/env"
+for flag in claude-disabled no-install; do
+  touch "$T/$flag"
+  reject 'Review broker enrollment failed' setup_env --enroll-broker "${policy_arg[@]}"
+  [[ ! -e "$T/env" && ! -s "$T/writes" ]]
+  rm "$T/$flag"
+done
+# An entirely new standalone reviewer can enroll with only the pin-reader and public metadata inputs.
+cp "$T/secret" "$T/secret.before-enroll"; cp "$T/variable" "$T/variable.before-enroll"
+: > "$T/secret"; : > "$T/variable"; : > "$T/curl-urls"
+GROUP='- acme/other' setup_env --enroll-broker --input SHIPYARD_APP_PRIVATE_KEY "$T/input" \
+  --input SHIPYARD_APP_CLIENT_ID "$T/input" "${policy_arg[@]}" > "$T/out"
+[[ $(cat "$T/curl-urls") == http://broker.example.test:8787/claude/token ]]
+[[ $(sort "$T/secret") == $'SHIPYARD_APP_PRIVATE_KEY\nSHIPYARD_REVIEW_BROKER_TOKEN' ]]
+GROUP='- acme/other' setup_env --check > /dev/null
+mv "$T/secret.before-enroll" "$T/secret"; mv "$T/variable.before-enroll" "$T/variable"
+mv "$T/env.before-enroll" "$T/env"; mv "$T/policies.before-enroll" "$T/policies"
 
 # Run a real onboarding commit and push into a local bare repository. User files and staged
 # changes must stay out of the commit even when they live under .github.

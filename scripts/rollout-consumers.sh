@@ -434,7 +434,9 @@ review_preflight() {
       grep -qxF "$name" <<< "$have" || fail "environment review has no ${kind%s} $name"
     done
   }
-  names_include secrets CLAUDE_CODE_OAUTH_TOKEN SHIPYARD_APP_PRIVATE_KEY SHIPYARD_REVIEW_BROKER_TOKEN
+  names_include secrets SHIPYARD_APP_PRIVATE_KEY SHIPYARD_REVIEW_BROKER_TOKEN
+  # Historical immutable reviewers consume their own Claude credential. New reviewers use the broker.
+  ! grep -qF "secrets.CLAUDE_CODE_OAUTH_TOKEN" "$workflow" || names_include secrets CLAUDE_CODE_OAUTH_TOKEN
   names_include variables SHIPYARD_APP_CLIENT_ID
   # A workflow that reads the policy repository and broker URL from the environment cannot review without them.
   for name in SHIPYARD_REVIEW_POLICY_REPO SHIPYARD_REVIEW_BROKER_URL; do

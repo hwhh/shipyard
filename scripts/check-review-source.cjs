@@ -4,7 +4,7 @@
 
 const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
-const { gitCredential, AccessError, repository, sourceToken, defaultHead, pullHead, listPulls } = require('../.github/actions/review-source/access.cjs');
+const { gitCredential, AccessError, repository, verifyClaude, sourceToken, defaultHead, pullHead, listPulls } = require('../.github/actions/review-source/access.cjs');
 
 function verifyRef(repo, token, ref, sha) {
   const actual = execFileSync('git', ['-c', 'http.followRedirects=false', 'ls-remote', '--exit-code',
@@ -17,7 +17,10 @@ function verifyRef(repo, token, ref, sha) {
 const [origin, id, ...peers] = process.argv.slice(2);
 let checking = origin;
 try {
-  const candidate = fs.readFileSync(0, 'utf8').trimEnd();
+  // Remove only the LF added by setup's printf; verify the same identity it will store.
+  const candidate = fs.readFileSync(0, 'utf8').replace(/\n$/, '');
+  verifyClaude(origin.toLowerCase(), id, candidate, true);
+  if (!peers.length) process.exit(0);
   const token = sourceToken(origin.toLowerCase(), id, peers, candidate, true, repository(process.env.SHIPYARD_REVIEW_POLICY_REPO));
   for (const repo of peers) {
     checking = repo;
@@ -38,7 +41,7 @@ try {
 } catch (error) {
   const code = error instanceof AccessError ? error.message : 'preflight-unavailable';
   const repo = repository(error.repository || checking);
-  console.error('Review source enrollment failed (' + code + ') for ' + repo + '.');
+  console.error('Review broker enrollment failed (' + code + ') for ' + repo + '.');
   if (code === 'installation-unavailable') {
     console.error('Open https://github.com/settings/installations and configure the review source App. Check the name and select ' + repo + '.');
   }

@@ -127,8 +127,9 @@ the workflow, scripts and prompt on the default branch, and it never executes PR
   would let a caller route PR data onto another runner; see `SELF_HOSTED_RUNNERS.md`). The job has no `if:` or `needs:` (a skipped job reports success to a required check). There is no
   `github.actor != 'claude[bot]'` guard for the same reason.
 - **Credentials.** `environment: review`, limited to deployment branch `main`, holds
-  `CLAUDE_CODE_OAUTH_TOKEN`, the variable `SHIPYARD_APP_CLIENT_ID`, the secret `SHIPYARD_APP_PRIVATE_KEY` and
-  `SHIPYARD_REVIEW_BROKER_TOKEN` (`rollout-consumers.sh --add-review` refuses a repo missing any of them).
+  the variable `SHIPYARD_APP_CLIENT_ID`, the secret `SHIPYARD_APP_PRIVATE_KEY` and
+  origin-bound `SHIPYARD_REVIEW_BROKER_TOKEN` (`rollout-consumers.sh --add-review` refuses a repo missing any of them).
+  Claude authentication is fetched from the broker with that bound identity.
   GitHub evaluates environment rules for `pull_request_target` against the default branch, so a
   `pull_request` job from a PR branch is refused them.
 - **Routing.** The job records the PR size and uses `claude-opus-5-5` or `gpt-6.1-sol` at `xhigh` for every
@@ -137,8 +138,8 @@ the workflow, scripts and prompt on the default branch, and it never executes PR
   Claude wins ties. Model-scoped windows appear in the summary. The router marks a first choice with
   unknown usage or at least 85% used as a last resort. The job tries the next eligible provider if the
   first produces no verdict and sends one verdict to the publisher. `SHIPYARD_REVIEW_PROVIDERS` is the
-  kill switch. Without the broker token both providers have unknown usage and Claude can still review
-  if enabled. The merge rejects a verdict that quotes the leased Codex login. A JWT counts only by its
+  kill switch. Without the broker credential, neither provider can obtain its authentication.
+  The merge rejects a verdict that quotes the Claude setup token or the leased Codex login. A JWT counts only by its
   signature, since its header and claims are shared by every token of the issuer. See `REVIEW_BROKER.md`.
 - **PR as data.** The base branch is the only checkout. The PR head is fetched as git objects with
   `transfer.fsckObjects` and verified against the event's head SHA. Both providers receive the diff,

@@ -2,7 +2,7 @@
 
 const { spawnSync } = require('node:child_process');
 // http(s)://host[:port] only: no path, query, userinfo or whitespace.
-const brokerOrigin = /^(https?):\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])(?::[1-9]\d{0,4})?$/;
+const brokerOrigin = /^(https?):\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])(?::([1-9]\d{0,4}))?$/;
 // [user@]host or a bare IPv6 address, never an ssh option: the same rule as scripts/rollout-consumers.sh.
 const reviewHost = /^([A-Za-z0-9_][A-Za-z0-9_.-]*@)?([A-Za-z0-9][A-Za-z0-9.-]*|[0-9A-Fa-f]*:[0-9A-Fa-f:]*)$/;
 const isSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
@@ -39,20 +39,34 @@ function request(url, token, options, viaHost = false, brokerCall = false) {
   return { status: Number(match[1]), body: run.stdout.slice(0, match.index) };
 }
 
-// The broker's grant also covers the policy repository, so its installation can be the one that is missing.
-function sourceToken(own, id, peers, bearer, viaHost = false, policy = null) {
+function verifyOrigin(own, id, bearer) {
   if (!bearer) throw new AccessError('credential-unavailable');
   if (!bearer.startsWith('v1.')) throw new AccessError('source-identity-required');
   // Match the stored identity to the trusted caller before asking the broker to verify its MAC.
   const expected = `v1.${id}.${Buffer.from(own).toString('base64url')}.`;
-  if (!/^[1-9]\d{0,15}$/.test(id) || !Number.isSafeInteger(Number(id)) ||
+  if (repository(own) !== own || !/^[1-9]\d{0,15}$/.test(id) || !Number.isSafeInteger(Number(id)) ||
       !bearer.startsWith(expected) || !/^[\w-]{43}$/.test(bearer.slice(expected.length))) {
     throw new AccessError('invalid-origin-identity');
   }
-  if (!peers.length || peers.length > 500) throw new AccessError('invalid-scope');
+}
+
+function brokerUrl() {
   const origin = brokerOrigin.exec(process.env.SHIPYARD_REVIEW_BROKER_URL || '');
-  if (!origin) throw new AccessError('review-broker-unavailable');
-  const { status, body } = request(origin[0] + '/source/token', bearer, ['--header', 'Content-Type: application/json',
+  if (!origin || Number(origin[2] || 0) > 65535) throw new AccessError('review-broker-unavailable');
+  return origin[0];
+}
+
+function verifyClaude(own, id, bearer, viaHost = false) {
+  verifyOrigin(own, id, bearer);
+  const { status } = request(brokerUrl() + '/claude/token', bearer, ['--head', '--output', '/dev/null'], viaHost, true);
+  if (status !== 204) throw new AccessError('claude-auth-unavailable');
+}
+
+// The broker's grant also covers the policy repository, so its installation can be the one that is missing.
+function sourceToken(own, id, peers, bearer, viaHost = false, policy = null) {
+  verifyOrigin(own, id, bearer);
+  if (!peers.length || peers.length > 500) throw new AccessError('invalid-scope');
+  const { status, body } = request(brokerUrl() + '/source/token', bearer, ['--header', 'Content-Type: application/json',
     '--data-binary', JSON.stringify({ repositories: peers })], viaHost, true);
   let data;
   try { data = JSON.parse(body); } catch { throw new AccessError('broker-unavailable'); }
@@ -105,4 +119,4 @@ function gitCredential(token) {
     GIT_CONFIG_VALUE_0: 'Authorization: Basic ' + Buffer.from('x-access-token:' + token).toString('base64') };
 }
 
-module.exports = { gitCredential, AccessError, isSha, repository, sourceToken, defaultHead, pullHead, listPulls };
+module.exports = { gitCredential, AccessError, isSha, repository, verifyClaude, sourceToken, defaultHead, pullHead, listPulls };

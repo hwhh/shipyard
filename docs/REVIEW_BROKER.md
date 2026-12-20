@@ -43,7 +43,7 @@ The server logs route names and status codes. Only a successful host lease looku
 ## Claude inference access
 
 The full Claude login stays in the broker for the usage probe. Claude review jobs receive only the inference token from
-`claude setup-token`. Source enrollment signs a repository identity even for a caller without a review group. Both
+`claude setup-token`. Broker enrollment signs a repository identity even for a caller without a review group. Both
 `GET` and `HEAD /claude/token` reject a shared bearer with 403 and missing, invalid, or build OIDC credentials with 401.
 An authorized request returns 503 `store_unavailable` when issuance is disabled or its file is missing or malformed.
 The readiness check validates the local token format. Provider acceptance is proved by a substantive Claude review.
@@ -128,7 +128,7 @@ The issuer mints by target repository ID and checks the returned private name, I
 
 ## Network path
 
-The source action and `setup-review-environment.sh --enroll-source` read that address from `SHIPYARD_REVIEW_BROKER_URL` (an `http(s)://host[:port]` origin with no path; unset or invalid fails closed). Set it as a `review` environment variable and in the operator's shell.
+The source action and `setup-review-environment.sh --enroll-broker` read that address from `SHIPYARD_REVIEW_BROKER_URL` (an `http(s)://host[:port]` origin with no path; unset or invalid fails closed). Set it as a `review` environment variable and in the operator's shell.
 
 Guests and the host reach the broker only at `http://198.51.100.1:8787`: an Incus proxy device on `ci-broker`
 (`listen=tcp:198.51.100.1:8787 connect=tcp:127.0.0.1:8787 bind=host`) forwards to the broker, which listens on loopback
@@ -179,15 +179,16 @@ at a repository without `review-groups/` denies every peer's source, so update i
    against one enrolled consumer that has direct peers:
 
    ```bash
-   scripts/setup-review-environment.sh --path ~/Projects/CONSUMER --repo OWNER/CONSUMER --enroll-source
+   scripts/setup-review-environment.sh --path ~/Projects/CONSUMER --repo OWNER/CONSUMER --enroll-broker
    ```
 
    If the consumer's environment lacks `SHIPYARD_REVIEW_POLICY_REPO`, add `--input SHIPYARD_REVIEW_POLICY_REPO FILE`
    (a file holding the one `owner/name` line), and likewise `--input SHIPYARD_REVIEW_BROKER_URL FILE` (one
    `http(s)://host[:port]` line) when it lacks `SHIPYARD_REVIEW_BROKER_URL`.
 
-   Success prints one `review-enrollment` line per peer. That means the broker minted a real peer token from the new
-   groups and the token read the peer's default commit and pull list. A passing `/usage` is not enough. `--enroll-source`
+   Enrollment checks the broker’s authenticated Claude readiness endpoint before any GitHub writes. Success prints one
+   `review-enrollment` line per peer. That means the broker minted a real peer token from the new groups and the token
+   read the peer's default commit and pull list. A passing `/usage` is not enough. `--enroll-broker`
    also replaces the consumer's stored broker credential with the same origin-bound value.
 4. Install the pin-reader App (the one behind `SHIPYARD_APP_CLIENT_ID`) on the private policy repository with Contents
    read, and set `SHIPYARD_REVIEW_POLICY_REPO` and `SHIPYARD_REVIEW_BROKER_URL` in Shipyard's and the canary
@@ -228,13 +229,13 @@ at a repository without `review-groups/` denies every peer's source, so update i
    To enroll one caller, install the reviewed broker scripts at `~/shipyard-ci/broker/scripts/`
    in the home directory of the `SHIPYARD_REVIEW_HOST` login (setup runs `shipyard-ci/broker/scripts/review-broker.sh`, relative to that home). On the operator workstation, run the protected environment setup with the
    owner's GitHub CLI login. It checks the caller's private origin and ID, asks the host for its
-   origin-bound credential, and tests the source grant before storing it.
+   origin-bound credential, tests Claude readiness, and for grouped consumers tests the source grant before storing it.
 
    ```bash
-   scripts/setup-review-environment.sh --path ~/Projects/myapp --repo example-org/myapp --enroll-source
+   scripts/setup-review-environment.sh --path ~/Projects/myapp --repo example-org/myapp --enroll-broker
    ```
 
-   See [reviewer enrollment and stored-secret proof](ONBOARDING.md#related-source-for-review).
+   See [reviewer enrollment and stored-secret proof](ONBOARDING.md#the-review-environment-base-branch-reviewer).
 
 6. As sysmgr: `scripts/review-broker.sh status`: container, service, versions, `broker-url`, each provider's quota
    windows, and the Codex lease holder. It never prints the token, the slot key or `auth.json`.

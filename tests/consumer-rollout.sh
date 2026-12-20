@@ -135,13 +135,16 @@ mkdir -p "$sy/.github/workflows" "$sy/templates"
 # Historical templates inherited every secret. Current generators must apply the named allowlist.
 template="$sy/templates/consumer-review.yml"
 old_template="$FX/old-caller.yml"
+historical_template="$FX/historical-caller.yml"
+awk '/^    secrets:$/ { print; print "      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"; next } { print }' \
+  "$ROOT/templates/consumer-review.yml" > "$historical_template"
 sed -e '/^    permissions:/,/^      actions: read$/d' \
   -e '/^jobs:/i\
 permissions:\
   contents: read\
   pull-requests: write\
   issues: write\
-' "$ROOT/templates/consumer-review.yml" > "$old_template"
+' "$historical_template" > "$old_template"
 awk 'BEGIN { print "# Révision historique" } /^    secrets:$/ { print "    secrets: inherit"; next } !/^      [A-Z_]+:/' \
   "$old_template" > "$template"
 commit_sy() { git -C "$sy" add -A && git -C "$sy" -c user.name=t -c user.email=t@example.com commit -qm "$1" && git -C "$sy" rev-parse HEAD; }
@@ -181,12 +184,16 @@ sed '/^    env:/i\
     permissions:\
       actions: read
 ' "$FX/broker-review.yml" > "$sy/.github/workflows/pr-review.yml"
-cp "$ROOT/templates/consumer-review.yml" "$template"
+cp "$historical_template" "$template"
 SHA_ACTIONS=$(commit_sy actions-read)
 # The policy-reading workflow also needs the policy repository and broker URL variables in the review environment.
 printf '      POLICY: ${{ vars.SHIPYARD_REVIEW_POLICY_REPO }}\n      BROKER_URL: ${{ vars.SHIPYARD_REVIEW_BROKER_URL }}\n' >> "$sy/.github/workflows/pr-review.yml"
 SHA_POLICY=$(commit_sy policy-vars)
-git -C "$sy" update-ref refs/remotes/origin/main "$SHA_POLICY"
+grep -vF 'CLAUDE_CODE_OAUTH_TOKEN: ${{' "$sy/.github/workflows/pr-review.yml" > "$FX/central-review.yml"
+cp "$FX/central-review.yml" "$sy/.github/workflows/pr-review.yml"
+cp "$ROOT/templates/consumer-review.yml" "$template"
+SHA_CENTRAL=$(commit_sy central-claude)
+git -C "$sy" update-ref refs/remotes/origin/main "$SHA_CENTRAL"
 
 REPOS="hwhh/app-50 hwhh/app-16 hwhh/plain hwhh/s2-ok hwhh/s2-no-review hwhh/s2-nocaller hwhh/s2-nocaller-ok hwhh/s2-escaped hwhh/s2-pr-ci-ref hwhh/s2-local-ref"
 REPOS="$REPOS hwhh/s2-flow hwhh/s2-upper hwhh/s2-flow-review"
@@ -249,7 +256,7 @@ new_consumer hwhh/app-16
 publish hwhh/app-16
 
 new_consumer hwhh/bad-prompt
-pr_workflow ci "$OLD" | sed 's/You review this repo\./Review \${{ github.event.pull_request.title }}./' > "$W/.github/workflows/pr.yml"
+pr_workflow ci "$OLD" | sed 's/You review this repo\./Review ${{ github.event.pull_request.title }}./' > "$W/.github/workflows/pr.yml"
 publish hwhh/bad-prompt
 
 new_consumer hwhh/bad-context
@@ -538,6 +545,20 @@ for missing in SHIPYARD_REVIEW_POLICY_REPO SHIPYARD_REVIEW_BROKER_URL; do
   prereq_case "variable $missing missing" "no variable $missing" "$SHA_POLICY" \
     api_set repos/hwhh/app-50/environments/review/variables "$(names_json variables $have)"
 done
+provision hwhh/app-50
+api_set repos/hwhh/app-50/environments/review/secrets "$(names_json secrets SHIPYARD_APP_PRIVATE_KEY SHIPYARD_REVIEW_BROKER_TOKEN)"
+api_set repos/hwhh/app-50/environments/review/variables "$(names_json variables SHIPYARD_APP_CLIENT_ID SHIPYARD_REVIEW_POLICY_REPO SHIPYARD_REVIEW_BROKER_URL)"
+run --sha "$SHA_CENTRAL" --add-review --dry-run --repo hwhh/app-50
+check "central pin without old secret: exit 0" status_is 0
+check "central pin omits old Claude secret" bash -c '! grep -Fq CLAUDE_CODE_OAUTH_TOKEN "$1"' _ "$FX/out"
+check "central pin forwards broker credential" out_has 'SHIPYARD_REVIEW_BROKER_TOKEN: ${{ secrets.SHIPYARD_REVIEW_BROKER_TOKEN }}'
+check "central pin dry run does not push" test "$(branches hwhh/app-50)" = main
+for missing in SHIPYARD_APP_PRIVATE_KEY SHIPYARD_REVIEW_BROKER_TOKEN; do
+  have=$(printf '%s\n' SHIPYARD_APP_PRIVATE_KEY SHIPYARD_REVIEW_BROKER_TOKEN | grep -vx "$missing")
+  # shellcheck disable=SC2086
+  prereq_case "central pin secret $missing missing" "no secret $missing" "$SHA_CENTRAL" \
+    api_set repos/hwhh/app-50/environments/review/secrets "$(names_json secrets $have)"
+done
 prereq_case "sha whose pr-review.yml is not on ci-fresh" "does not run on [self-hosted, ci-fresh]" "$SHA_C" true
 
 # --add-review, file contents: refused in the clone, nothing pushed
@@ -570,7 +591,7 @@ run --sha "$SHA_A" --add-review --repo hwhh/ignored
 refused "a change that is not exactly review.yml" hwhh/ignored "not exactly .github/workflows/review.yml"
 
 review_secret_block() { sed -n '/^    with:/q; /^    secrets:/,$p'; }
-expected_secrets=$(review_secret_block < "$ROOT/templates/consumer-review.yml")
+expected_secrets=$(review_secret_block < "$historical_template")
 legacy_secrets=$(grep -vF '      SHIPYARD_REVIEW_BROKER_TOKEN:' <<< "$expected_secrets")
 
 for pin in "$SHA_INHERIT" "$SHA_NAMED"; do

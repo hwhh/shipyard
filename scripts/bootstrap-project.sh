@@ -11,7 +11,7 @@
 #   --repo <owner/repo>           repository name (auto-detected from git remote otherwise)
 #   --setup-ci <01-ssh> <02-ssh>  verify both disposable pools and provision the trusted Box02 CI runner
 #   --setup-review                provision the owner's private repo's review environment
-#   --enroll-source               enroll the protected broker identity with --setup-review
+#   --enroll-broker               enroll the protected broker identity with --setup-review
 #   --require-group               require a pinned review group peer (with --setup-review)
 #   --input NAME FILE             supply one missing review credential (with --setup-review)
 #   --push                        commit on ci/shipyard-onboard, push, and open the onboarding PR
@@ -38,7 +38,7 @@ while [ $# -gt 0 ]; do case "$1" in
       die "--setup-ci requires two distinct SSH aliases or user@host destinations"
     CI_HOST_01="$2"; CI_HOST_02="$3"; shift 3;;
   --setup-review) SETUP_REVIEW=1; shift;;
-  --require-group|--enroll-source) review_args+=("$1"); shift;;
+  --require-group|--enroll-broker) review_args+=("$1"); shift;;
   --input) review_args+=(--input "${2:?missing credential name}" "${3:?missing credential file}"); input_files+=("$3"); shift 3;;
   --push) PUSH=1; shift;;
   *) echo "unknown arg: $1" >&2; exit 1;;

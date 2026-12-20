@@ -201,13 +201,16 @@ SHIPYARD_CONSUMERS_FILE="$DEPLOY_REPO/consumers.json" SHIPYARD_REVIEW_HOST=ops@r
 
 `SHIPYARD_REVIEW_HOST` is required: set it to your own review pool's SSH destination (`[user@]host`);
 `ops@review.example.com` is a placeholder.
-`setup-review-environment.sh --enroll-source` requires it too, for the identity and broker requests.
+`setup-review-environment.sh --enroll-broker` requires it too, for the identity and broker requests.
 
 Run this command on the operator's Mac with SSH access to `ci-box-1.example.com` and the owner's GitHub login.
 Before cloning, it checks that the pinned workflow requests `[self-hosted, ci-fresh]` and that the running
 pool can serve the repo with its own credentials. This works when the pool has zero active guests.
-It also verifies that the `review` environment restricts deployments to the `main` branch and contains the secrets `CLAUDE_CODE_OAUTH_TOKEN`, `SHIPYARD_APP_PRIVATE_KEY` and `SHIPYARD_REVIEW_BROKER_TOKEN`
-and the variable `SHIPYARD_APP_CLIENT_ID`. Then, in the clone, it refuses (pushing nothing) a `review.yml`
+It also verifies that the `review` environment restricts deployments to the `main` branch and contains the secrets
+`SHIPYARD_APP_PRIVATE_KEY` and `SHIPYARD_REVIEW_BROKER_TOKEN` and the variable `SHIPYARD_APP_CLIENT_ID`.
+Historical pins that read `secrets.CLAUDE_CODE_OAUTH_TOKEN` still require that secret. Enroll every consumer
+with `setup-review-environment.sh --enroll-broker` before migrating to a central-Claude pin; name checks alone
+cannot verify its stored broker identity. Then, in the clone, it refuses (pushing nothing) a `review.yml`
 that does not call `pr-review.yml` (migrate it by hand), anything but exactly one `pr-ci` caller job, and a
 `review_prompt` containing `${{`. A compatible `review.yml` that already calls `pr-review.yml` is skipped.
 Otherwise it writes `review.yml` from `templates/consumer-review.yml` with the caller's job key,
@@ -241,8 +244,8 @@ Owner steps are the ones only a repository admin can do.
 
 - **B1 (owner, one sitting, before the first `review.yml` merges).** On every consumer: create the environment
   `review` (deployment branches: `main`) and set the variable `SHIPYARD_APP_CLIENT_ID`. Then
-  `scripts/set-secret.sh --env review` for `SHIPYARD_APP_PRIVATE_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and
-  `SHIPYARD_REVIEW_BROKER_TOKEN` (`REVIEW_BROKER.md`). Add any missing consumer to the dedicated rollout App's selected
+  `scripts/setup-review-environment.sh --enroll-broker` for the protected broker identity and the other missing
+  review environment entries (`REVIEW_BROKER.md`). Add any missing consumer to the dedicated rollout App's selected
   repository list.
 - **B2 (owner).** Approve each workflow-touching leaf PR with `--owner-approved-gate-change <repo#N@sha>`.
 - **B3 (owner).** Archive `example-org/job-dispatcher` or accept losing its reviewer: it pins `pr-ci@main`, so S2
@@ -264,7 +267,10 @@ Owner steps are the ones only a repository admin can do.
    skip the review, pass pin reachability and auto-merge. Rollback: revert S2; the next rollout re-pins consumers
    to the revert (the duplicate-producer state).
 
-The repository-level `CLAUDE_CODE_OAUTH_TOKEN` stays: `bug-sweep.yml` and `templates/auto-fix.yml` still read it.
+For a central-Claude migration, hold fan-out, enroll the canary and prove a substantive review with Claude on
+the new pin. Remove the canary’s environment-level `CLAUDE_CODE_OAUTH_TOKEN` and repeat that proof before
+rolling out the new pin. Verify substantive protected reviews on each enrolled consumer before retiring its
+old environment-level token. The repository-level `CLAUDE_CODE_OAUTH_TOKEN` stays: `bug-sweep.yml` and `templates/auto-fix.yml` still read it.
 
 Between a consumer's `review.yml` merge and S2 both reviewers publish a check named `ci / claude-review`; keep
 that window short.
