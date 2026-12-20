@@ -54,7 +54,7 @@ check "fresh-lane runner hard-coded" contains_line "$job" "    runs-on: [self-ho
 check "no other runner, no runner input" test "$(grep -vE '^[[:space:]]*#' "$WORKFLOW" | grep -cE 'runs-on|runs_on|self-hosted|fromJSON')" -eq 1
 check "per-PR concurrency group" contains "$job" 'group: claude-review-${{ github.event.pull_request.number }}'
 job_minutes=$(sed -n 's/^    timeout-minutes: \([0-9][0-9]*\)$/\1/p' "$job")
-check "review job timeout" test "$job_minutes" = 95
+check "review job timeout" test "$job_minutes" = 96
 check "the reviewer has exactly Actions read and the existing permissions" test "$(sed -n '/^    permissions:/,/^    env:/p' "$job" | sed '1d;$d' | paste -sd, -)" = \
   "      actions: read,      contents: read,      pull-requests: write,      issues: write"
 check "no id-token permission" lacks "$WORKFLOW" 'id-token'
@@ -125,8 +125,11 @@ check "the image warms the pinned review action's dependencies" contains "$revie
 check "Claude uses the image's executable" contains_line "$review" '          path_to_claude_code_executable: /usr/local/bin/claude'
 check "Bun uses the image's executable" contains_line "$review" '          path_to_bun_executable: /usr/local/bin/bun'
 check "the job token, not the OIDC exchange" contains_line "$review" '          github_token: ${{ github.token }}'
-check "Claude reviews when routed first" contains_line "$review" "        if: \${{ steps.scope.outputs.pin_only != 'true' && steps.route.outputs.first == 'claude' }}"
-check "the Claude fallback runs only after Codex produced nothing" contains_line "$fallback" "        if: \${{ steps.scope.outputs.pin_only != 'true' && steps.route.outputs.first == 'codex' && steps.route.outputs.second == 'claude' && steps.codex.outputs.produced != 'true' }}"
+check "Claude reviews when routed first" contains_line "$review" "        if: \${{ steps.scope.outputs.pin_only != 'true' && steps.route.outputs.first == 'claude' && steps.claude_auth.outcome == 'success' && steps.claude_auth.outputs.token != '' }}"
+check "the Claude fallback runs only after Codex produced nothing" contains_line "$fallback" "        if: \${{ steps.scope.outputs.pin_only != 'true' && steps.route.outputs.first == 'codex' && steps.route.outputs.second == 'claude' && steps.codex.outputs.produced != 'true' && steps.claude_auth.outcome == 'success' && steps.claude_auth.outputs.token != '' }}"
+check "both Claude actions receive only the broker setup token" contains_line "$review" '          claude_code_oauth_token: ${{ steps.claude_auth.outputs.token }}'
+check "the legacy caller secret is optional and never consumed" test "$(sed -n '/^      CLAUDE_CODE_OAUTH_TOKEN:$/,+2p' "$WORKFLOW" | tail -n 1)" = '        required: false'
+check "the legacy caller secret has no runtime reference" lacks "$WORKFLOW" 'secrets[.]CLAUDE_CODE_OAUTH_TOKEN'
 check "provider failures reach the gate" contains "$review" "continue-on-error: true"
 check "read-only tool allowlist" contains_line "$review" '            --tools Read,Grep,Glob'
 check "the .git directory is unreadable" contains_line "$review" "            --disallowedTools 'Read(./.git/**)'"
@@ -167,21 +170,29 @@ check "the output delimiter is random" contains_line "$prompt" '          delim=
 check "a prompt holding its output delimiter fails the step" contains_line "$prompt" '          if grep -qF -- "$delim" "$prompt"; then'
 
 # Every step of the reviewer pipeline is skipped for a pin-only bump, so the gate's pin-only pass is unchanged.
-for id in source size route history prompt claude lease codex lock claude_fallback review adjudicate; do
+for id in source size route history prompt claude_auth claude lease codex lock claude_fallback review adjudicate; do
   check "step $id is skipped for a pin-only bump" grep -qE "^        if: \\$\\{\\{ steps\\.scope\\.outputs\\.pin_only != 'true'( &&| \\}\\}$)" "$(step_id "$id")"
 done
-check "the pipeline runs in order" test "$(for id in reach size route history source prompt claude claude_coverage lease codex lock claude_fallback review adjudicate head publish-findings assignment; do basename "$(step_id "$id")"; done | paste -sd' ' -)" = \
-  "$(for id in reach size route history source prompt claude claude_coverage lease codex lock claude_fallback review adjudicate head publish-findings assignment; do basename "$(step_id "$id")"; done | sort | paste -sd' ' -)"
+check "the pipeline runs in order" test "$(for id in reach size route history source prompt claude_auth claude claude_coverage lease codex lock claude_fallback review adjudicate head publish-findings assignment; do basename "$(step_id "$id")"; done | paste -sd' ' -)" = \
+  "$(for id in reach size route history source prompt claude_auth claude claude_coverage lease codex lock claude_fallback review adjudicate head publish-findings assignment; do basename "$(step_id "$id")"; done | sort | paste -sd' ' -)"
 
 broker='${{ secrets.SHIPYARD_REVIEW_BROKER_TOKEN }}'
 route="$(step_id route)"
 lease="$(step_id lease)"
+claude_auth="$(step_id claude_auth)"
 codex="$(step_id codex)"
 merge="$(step_id review)"
-check "only source, route and lease receive the broker token" test "$(grep -cF -- "$broker" "$WORKFLOW")" -eq 3 -a "$(grep -cF -- "$broker" "$route")" -eq 1 -a "$(grep -cF -- "$broker" "$lease")" -eq 1
+check "only source, route, Claude auth and lease receive the broker token" test "$(grep -cF -- "$broker" "$WORKFLOW")" -eq 4 -a "$(grep -cF -- "$broker" "$route")" -eq 1 -a "$(grep -cF -- "$broker" "$lease")" -eq 1 -a "$(grep -cF -- "$broker" "$claude_auth")" -eq 1
+check "Claude auth fetches once only when a review route includes Claude" contains_line "$claude_auth" "        if: \${{ steps.scope.outputs.pin_only != 'true' && (steps.route.outputs.first == 'claude' || steps.route.outputs.second == 'claude') }}"
+check "Claude auth only receives the broker credential, URL and trusted Node" test "$(env_keys "$claude_auth")" = "SHIPYARD_REVIEW_BROKER_TOKEN SHIPYARD_REVIEW_BROKER_URL SOURCE_NODE"
+check "Claude auth uses trusted Node" contains_line "$claude_auth" '          SOURCE_NODE: ${{ steps.source.outputs.node-path }}'
+check "Claude auth failure can fall through to Codex" contains_line "$claude_auth" '        continue-on-error: true'
+check "only both Claude actions and merge can consume the setup token" test "$(grep -cF 'steps.claude_auth.outputs.token' "$WORKFLOW")" = 5
+check "Claude token never goes into the shared step environment" lacks "$claude_auth" 'GITHUB_ENV|GITHUB_PATH'
+check "Claude token is masked before setting the single output" test "$(run_lines "$claude_auth" | grep -E 'add-mask|GITHUB_OUTPUT')" = $'          echo "::add-mask::$token"\n          echo "token=$token" >> "$GITHUB_OUTPUT"'
 check "the lease step gets only the broker token and URL" test "$(env_keys "$lease")" = "SHIPYARD_REVIEW_BROKER_TOKEN SHIPYARD_REVIEW_BROKER_URL"
 check "Codex step gets only model, effort, comparison and trusted Node" test "$(env_keys "$codex" | tr ' ' '\n' | sort | paste -sd' ' -)" = "BASE_SHA CODEX_EFFORT CODEX_MODEL HEAD_SHA REVIEW_NODE"
-# The bearer token is only ever piped to curl's -H @- (stdin); every other mention is an emptiness test.
+# The bearer token is only ever piped to curl's -H @- (stdin); other uses are local identity or emptiness checks.
 broker_uses() {
   run_lines "$WORKFLOW" | awk '
     /^[[:space:]]*#/ { next }
@@ -190,28 +201,29 @@ broker_uses() {
       line = $0; sub(/^[[:space:]]+/, "", line)
       if (line ~ /^(elif ! )?status="\$\(printf .Authorization: Bearer %s\\n. "\$SHIPYARD_REVIEW_BROKER_TOKEN" \\$/) { printfs++; after_printf = 1 }
       else if (line == "if [ -z \"${SHIPYARD_REVIEW_BROKER_TOKEN:-}\" ]; then" || line == "[ -n \"${SHIPYARD_REVIEW_BROKER_TOKEN:-}\" ] || not_leased \"no broker token\"") tests++
+      else if (line == "const { GITHUB_REPOSITORY_ID: id, GITHUB_REPOSITORY: slug, SHIPYARD_REVIEW_BROKER_TOKEN: bearer } = process.env;") identity++
       else bad = 1
     }
-    END { exit !(printfs == 2 && tests == 2 && !bad) }'
+    END { exit !(printfs == 3 && tests == 2 && identity == 1 && !bad) }'
 }
-check "the broker token reaches only curl's stdin, in route and lease" broker_uses
+check "the broker token reaches only curl stdin and the local identity check" broker_uses
 check "the lease runs only when Codex is first, or second after Claude failed to produce a complete review" contains_line "$lease" "        if: \${{ steps.scope.outputs.pin_only != 'true' && (steps.route.outputs.first == 'codex' || (steps.route.outputs.first == 'claude' && steps.route.outputs.second == 'codex' && (steps.claude.outcome != 'success' || steps.claude.outputs.structured_output == '' || (steps.prompt.outputs.verify_reads == 'true' && steps.claude_coverage.outputs.complete != 'true')))) }}"
-broker_url_pair() { # the same broker URL rule in each of the two steps
+broker_url_pair() { # the same broker URL rule in every broker request step
   local pat='BROKER_URL="\$\{SHIPYARD_REVIEW_BROKER_URL:-\}"$' re='^ +broker_url_re=' use='if \[\[ ! "\$BROKER_URL" =~ \$broker_url_re \]\] \|\| \{ \[\[ "\$BROKER_URL" =~ :\(\[0-9\]\+\)\$ \]\] && \(\(BASH_REMATCH\[1\] > 65535\)\); \}; then$'
-  [ "$(grep -cE "$pat" "$route")" = 1 ] && [ "$(grep -cE "$pat" "$lease")" = 1 ] || return 1
-  [ "$(grep -cE "$use" "$route")" = 1 ] && [ "$(grep -cE "$use" "$lease")" = 1 ] || return 1
-  [ "$(grep -cE "$re" "$route")" = 1 ] && [ "$(grep -hE "$re" "$route")" = "$(grep -hE "$re" "$lease")" ] || return 1
-  [ "$(grep -c 'SHIPYARD_REVIEW_BROKER_URL: ${{ vars.SHIPYARD_REVIEW_BROKER_URL }}$' "$WORKFLOW")" = 3 ]
+  [ "$(grep -cE "$pat" "$route")" = 1 ] && [ "$(grep -cE "$pat" "$lease")" = 1 ] && [ "$(grep -cE "$pat" "$claude_auth")" = 1 ] || return 1
+  [ "$(grep -cE "$use" "$route")" = 1 ] && [ "$(grep -cE "$use" "$lease")" = 1 ] && [ "$(grep -cE "$use" "$claude_auth")" = 1 ] || return 1
+  [ "$(grep -cE "$re" "$route")" = 1 ] && [ "$(grep -hE "$re" "$route")" = "$(grep -hE "$re" "$lease")" ] && [ "$(grep -hE "$re" "$route")" = "$(grep -hE "$re" "$claude_auth")" ] || return 1
+  [ "$(grep -c 'SHIPYARD_REVIEW_BROKER_URL: ${{ vars.SHIPYARD_REVIEW_BROKER_URL }}$' "$WORKFLOW")" = 4 ]
 }
-check "route and lease take the broker URL from the review environment and accept only what setup accepts before any bearer is sent" broker_url_pair
+check "route, Claude auth and lease take the broker URL from the review environment and accept only what setup accepts before any bearer is sent" broker_url_pair
 curl_hardened() { # each step's one curl takes no proxy and no redirect, and the request scheme is the URL's own
   local f
-  for f in "$route" "$lease"; do
+  for f in "$route" "$lease" "$claude_auth"; do
     [ "$(grep -cF -- "--noproxy '*' --proto \"=\${BROKER_URL%%:*}\"" "$f")" = 1 ] || return 1
     ! grep -qE -- ' -[a-zA-Z]*L|--location' "$f" || return 1
   done
 }
-check "route and lease curl take no proxy and follow no redirect" curl_hardened
+check "route, Claude auth and lease curl take no proxy and follow no redirect" curl_hardened
 check "no literal broker address anywhere in the workflow" lacks "$WORKFLOW" 'BROKER_URL=http://[0-9]'
 
 check "the lease is only for a fresh runner" contains "$lease" '[[ "${RUNNER_NAME:-}" =~ ^fresh-[a-z0-9-]{1,80}$ ]]'
@@ -283,10 +295,11 @@ chain_fits() {
 }
 # A final busy response can leave one retry pause and a full broker request.
 check "the lease step can finish the final request after the six-minute wait" test "$(step_timeout lease)" -ge 8
-check "Claude, lease and Codex fit the job" chain_fits claude lease codex
-check "lease, Codex and the fallback fit the job" chain_fits lease codex claude_fallback
+check "Claude, lease and Codex fit the job" chain_fits claude_auth claude lease codex
+check "lease, Codex and the fallback fit the job" chain_fits claude_auth lease codex claude_fallback
 check "the merge is the step the gate reads" grep -qxF '        id: review' "$merge"
-check "the merge reads provider outcomes and the Claude execution file paths" test "$(env_keys "$merge")" = "CLAUDE_OUTCOME CLAUDE_FILE CODEX_OUTCOME FALLBACK_OUTCOME FALLBACK_FILE VERIFY_READS SOURCE_NODE"
+check "the merge reads provider outcomes and the Claude execution file paths" test "$(env_keys "$merge")" = "CLAUDE_SETUP_TOKEN CLAUDE_OUTCOME CLAUDE_FILE CODEX_OUTCOME FALLBACK_OUTCOME FALLBACK_FILE VERIFY_READS SOURCE_NODE"
+check "merge receives the same token for the leak canary" contains_line "$merge" '          CLAUDE_SETUP_TOKEN: ${{ steps.claude_auth.outputs.token }}'
 check "Claude's verdict reaches the merge by its execution file" contains_line "$merge" "          CLAUDE_FILE: \${{ steps.claude.outputs.structured_output != '' && (steps.prompt.outputs.verify_reads != 'true' || steps.claude_coverage.outputs.complete == 'true') && steps.claude.outputs.execution_file || '' }}"
 coverage="$(step_id claude_coverage)"
 check "Claude coverage runs only after a successful primary review requiring read evidence" contains_line "$coverage" "        if: \${{ steps.prompt.outputs.verify_reads == 'true' && steps.claude.outcome == 'success' && steps.claude.outputs.structured_output != '' }}"
@@ -478,7 +491,7 @@ check "the review prompt downgrades a remaining defect that fails the bar, exact
 check "the review prompt keeps out-of-purpose input advice in the summary" prompt_once 'out-of-purpose input advice belongs'
 check "every third-party action is pinned by SHA" test -z "$(grep -hE '^[[:space:]]*(- )?uses:' "$WORKFLOW" | grep -vE '@[0-9a-f]{40}( |$)|uses: \./\.shipyard-self/')"
 check "every testable block is present once" bash -c '
-  for block in "PIN-ONLY DETECTOR" "PIN REACHABILITY" "REVIEW FINDINGS PUBLISHER" "REVIEW GATE" "REVIEW SIZING" "REVIEW ROUTER" "REVIEW LEASE" "CODEX VERDICT" "REVIEW MERGE" "REVIEW HISTORY" "REVIEW COMPARISON" "REVIEW PROMPT" "REVIEW ADJUDICATION" "REVIEW VERDICT VALIDATOR" "REVIEW HISTORY FRESHNESS" "REVIEW CI EVIDENCE" "REVIEW ANSWER PUBLISHER" "REVIEW STICKY" "REVIEW STICKY FORMAT"; do
+  for block in "PIN-ONLY DETECTOR" "PIN REACHABILITY" "REVIEW FINDINGS PUBLISHER" "REVIEW GATE" "REVIEW SIZING" "REVIEW ROUTER" "CLAUDE AUTH" "REVIEW LEASE" "CODEX VERDICT" "REVIEW MERGE" "REVIEW HISTORY" "REVIEW COMPARISON" "REVIEW PROMPT" "REVIEW ADJUDICATION" "REVIEW VERDICT VALIDATOR" "REVIEW HISTORY FRESHNESS" "REVIEW CI EVIDENCE" "REVIEW ANSWER PUBLISHER" "REVIEW STICKY" "REVIEW STICKY FORMAT"; do
     bash "$0" "$1" "$block" > /dev/null || exit 1
   done' "$ROOT/scripts/extract-inline-block.sh" "$WORKFLOW"
 

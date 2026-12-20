@@ -24,7 +24,7 @@ on:
         default: ""
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
-        description: "Reviewer credential. Lives in the caller's `review` environment."
+        description: "Accepted for existing callers pinned before the broker-managed Claude credential."
         required: false
       SHIPYARD_APP_PRIVATE_KEY:
         description: "Private key of the read-only Shipyard GitHub App (variable SHIPYARD_APP_CLIENT_ID holds its client id). Lives in the caller's `review` environment."
@@ -33,7 +33,7 @@ on:
         description: "Accepted for existing callers pinned through the PAT migration."
         required: false
       SHIPYARD_REVIEW_BROKER_TOKEN:
-        description: "Protected review environment credential for provider usage, the Codex lease and group-scoped private source."
+        description: "Protected review environment credential for provider usage, Claude authentication, the Codex lease and group-scoped private source."
         required: false
       FIXER_TOKEN:
         description: "Optional user PAT with pull request write access. The reviewer uses it to identify replies from the fixer and to resolve or reopen review threads."
@@ -46,8 +46,8 @@ jobs:
     # Hard-coded: an input would let a caller route a job that handles PR data onto another runner.
     # ci-fresh is one throwaway container per job on the CI host: no state survives the job and no other job shares it.
     runs-on: [self-hosted, ci-fresh]
-    # Allow up to 35 minutes for PR CI before the existing 60-minute review and publication budget.
-    timeout-minutes: 95
+    # Allow up to 35 minutes for PR CI, 1 minute for Claude auth and 60 minutes for review and publication.
+    timeout-minutes: 96
     environment: review
     concurrency:
       group: claude-review-${{ github.event.pull_request.number }}
@@ -1609,11 +1609,63 @@ jobs:
           fi
           { echo "text<<$delim"; cat "$prompt"; echo "$delim"; } >> "$GITHUB_OUTPUT"
           # END TESTABLE REVIEW PROMPT
+      - name: Fetch Claude setup token
+        id: claude_auth
+        if: ${{ steps.scope.outputs.pin_only != 'true' && (steps.route.outputs.first == 'claude' || steps.route.outputs.second == 'claude') }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          SHIPYARD_REVIEW_BROKER_TOKEN: ${{ secrets.SHIPYARD_REVIEW_BROKER_TOKEN }}
+          SHIPYARD_REVIEW_BROKER_URL: ${{ vars.SHIPYARD_REVIEW_BROKER_URL }}
+          SOURCE_NODE: ${{ steps.source.outputs.node-path }}
+        run: |
+          # BEGIN TESTABLE CLAUDE AUTH
+          set -euo pipefail
+          unavailable() { echo "::warning::no Claude credential: $1"; exit 0; }
+
+          # Match the signed origin to GitHub's own job identity, even for peerless repositories.
+          # The broker verifies the signature. Reject a foreign identity before sending any request.
+          "$SOURCE_NODE" - <<'ORIGIN' || unavailable "invalid broker identity"
+          const { GITHUB_REPOSITORY_ID: id, GITHUB_REPOSITORY: slug, SHIPYARD_REVIEW_BROKER_TOKEN: bearer } = process.env;
+          if (!/^[1-9]\d{0,15}$/.test(id || '') || !Number.isSafeInteger(Number(id)) ||
+              !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(slug || '') ||
+              slug.split('/').some(part => part === '.' || part === '..')) process.exit(1);
+          const expected = `v1.${id}.${Buffer.from(slug.toLowerCase()).toString('base64url')}.`;
+          if (!bearer?.startsWith(expected) || !/^[\w-]{43}$/.test(bearer.slice(expected.length))) process.exit(1);
+          ORIGIN
+
+          broker_url_re='^https?://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])(:[1-9][0-9]{0,4})?$'
+          BROKER_URL="${SHIPYARD_REVIEW_BROKER_URL:-}"
+          if [[ ! "$BROKER_URL" =~ $broker_url_re ]] || { [[ "$BROKER_URL" =~ :([0-9]+)$ ]] && ((BASH_REMATCH[1] > 65535)); }; then
+            unavailable "SHIPYARD_REVIEW_BROKER_URL is not a valid http(s)://host[:port]"
+          fi
+
+          umask 077
+          tmp="$(mktemp -d "$RUNNER_TEMP/claude-auth.XXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          status="$(printf 'Authorization: Bearer %s\n' "$SHIPYARD_REVIEW_BROKER_TOKEN" \
+            | curl --disable -sS --max-time 30 --max-filesize 4109 -H @- --request GET \
+                --noproxy '*' --proto "=${BROKER_URL%%:*}" -o "$tmp/token" -w '%{http_code}' "$BROKER_URL/claude/token" 2> /dev/null)" || unavailable "broker request failed"
+          [ "$status" = 200 ] || unavailable "broker denied credential or is unavailable"
+          # Validate exact bytes before reading into shell variables (which strip LF and cannot hold NUL).
+          token="$("$SOURCE_NODE" - "$tmp/token" <<'TOKEN' 2>/dev/null
+          const fs = require('node:fs');
+          const file = process.argv[2];
+          if (fs.statSync(file).size > 4109) process.exit(1);
+          const token = fs.readFileSync(file, 'latin1');
+          if (!/^sk[-]ant[-]oat01[-][A-Za-z0-9_-]{24,4096}$/.test(token)) process.exit(1);
+          process.stdout.write(token);
+          TOKEN
+          )" || unavailable "invalid setup token"
+          rm -rf -- "$tmp"
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+          # END TESTABLE CLAUDE AUTH
       - name: Claude review
         id: claude
         env:
           CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '0'
-        if: ${{ steps.scope.outputs.pin_only != 'true' && steps.route.outputs.first == 'claude' }}
+        if: ${{ steps.scope.outputs.pin_only != 'true' && steps.route.outputs.first == 'claude' && steps.claude_auth.outcome == 'success' && steps.claude_auth.outputs.token != '' }}
         continue-on-error: true   # provider/action failures are surfaced by the review gate below
         # Reserve time to publish the verdict after either provider order.
         # Each step has a deadline so a slow first reviewer cannot starve the next.
@@ -1622,7 +1674,7 @@ jobs:
         with:
           path_to_claude_code_executable: /usr/local/bin/claude
           path_to_bun_executable: /usr/local/bin/bun
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          claude_code_oauth_token: ${{ steps.claude_auth.outputs.token }}
           # The job's own token skips the action's OIDC/app-token exchange, which refuses
           # workflows that are not on the default branch.
           github_token: ${{ github.token }}
@@ -1955,14 +2007,14 @@ jobs:
         id: claude_fallback
         env:
           CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '0'
-        if: ${{ steps.scope.outputs.pin_only != 'true' && steps.route.outputs.first == 'codex' && steps.route.outputs.second == 'claude' && steps.codex.outputs.produced != 'true' }}
+        if: ${{ steps.scope.outputs.pin_only != 'true' && steps.route.outputs.first == 'codex' && steps.route.outputs.second == 'claude' && steps.codex.outputs.produced != 'true' && steps.claude_auth.outcome == 'success' && steps.claude_auth.outputs.token != '' }}
         continue-on-error: true   # provider/action failures are surfaced by the review gate below
         timeout-minutes: 22
         uses: anthropics/claude-code-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc # v1.0.248
         with:
           path_to_claude_code_executable: /usr/local/bin/claude
           path_to_bun_executable: /usr/local/bin/bun
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          claude_code_oauth_token: ${{ steps.claude_auth.outputs.token }}
           # The job's own token skips the action's OIDC/app-token exchange, which refuses
           # workflows that are not on the default branch.
           github_token: ${{ github.token }}
@@ -1986,6 +2038,7 @@ jobs:
         if: ${{ steps.scope.outputs.pin_only != 'true' }}
         continue-on-error: true   # a missing verdict is surfaced by the review gate below
         env:
+          CLAUDE_SETUP_TOKEN: ${{ steps.claude_auth.outputs.token }}
           CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
           CLAUDE_FILE: ${{ steps.claude.outputs.structured_output != '' && (steps.prompt.outputs.verify_reads != 'true' || steps.claude_coverage.outputs.complete == 'true') && steps.claude.outputs.execution_file || '' }}
           CODEX_OUTCOME: ${{ steps.codex.outcome }}
@@ -2042,29 +2095,29 @@ jobs:
           jq -es 'length == 1 and (.[0] | type == "object")' "$verdict" > /dev/null 2>&1 \
             || reject "the $provider verdict is not exactly one JSON object"
 
-          # Leak canary: every 24-character window of each token in the leased login, looked for in the raw verdict and
-          # in its decoded strings (a JSON escape hides a window from the raw text). A read or grep error rejects.
+          # Leak canary: every 24-character window of the Claude setup token and each token in the leased login. Look
+          # in the raw verdict and its decoded strings (a JSON escape hides a window from the raw text). A read or grep error rejects.
           # Of a JWT access or id token only the signature counts: its header and first claims are the same in every
           # token of the issuer, so a review quoting any JWT would trip on them.
-          : > "$tmp/canaries"
+          printf '%s\n' "${CLAUDE_SETUP_TOKEN:-}" > "$tmp/tokens"
           for auth in "$HOME/.codex/auth.json" "$HOME/.codex/auth.leased.json"; do
             [ -e "$auth" ] || continue
             # The lock step left it mode 000.
             chmod 600 "$auth" || reject "cannot unlock $auth for the leak check"
             jq -r '.tokens | (.refresh_token | strings), ((.access_token, .id_token) | strings
-              | if test("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$") then split(".")[2] else . end)' "$auth" > "$tmp/tokens" 2> /dev/null \
+              | if test("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$") then split(".")[2] else . end)' "$auth" >> "$tmp/tokens" 2> /dev/null \
               || reject "cannot read $auth for the leak check"
-            while IFS= read -r token; do
-              for ((i = 0; i + 24 <= ${#token}; i++)); do printf '%s\n' "${token:i:24}"; done
-            done < "$tmp/tokens" >> "$tmp/canaries"
           done
+          while IFS= read -r token; do
+            for ((i = 0; i + 24 <= ${#token}; i++)); do printf '%s\n' "${token:i:24}"; done
+          done < "$tmp/tokens" > "$tmp/canaries"
           if [ -s "$tmp/canaries" ]; then
             jq -r '.. | strings' "$verdict" > "$tmp/strings" 2> /dev/null || reject "cannot decode the $provider verdict for the leak check"
             for text in "$verdict" "$tmp/strings"; do
               found=0
               grep -qF -f "$tmp/canaries" "$text" || found=$?
               case "$found" in
-                0) reject "the $provider verdict contains Codex credential material" ;;
+                0) reject "the $provider verdict contains reviewer credential material" ;;
                 1) ;;
                 *) reject "the leak check failed (grep exited $found)" ;;
               esac

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The REVIEW ROUTER, REVIEW LEASE, CODEX VERDICT, REVIEW MERGE and REVIEW SIZING blocks of pr-review.yml: the
+# The REVIEW ROUTER, CLAUDE AUTH, REVIEW LEASE, CODEX VERDICT, REVIEW MERGE and REVIEW SIZING blocks of pr-review.yml: the
 # router and the lease against a fake curl standing in for the broker, the Codex verdict check and the merge
-# against files and step outcomes, the sizing against a real git repo. ROUTER_SCRIPT, LEASE_SCRIPT,
+# against files and step outcomes, the sizing against a real git repo. ROUTER_SCRIPT, CLAUDE_AUTH_SCRIPT, LEASE_SCRIPT,
 # VERDICT_SCRIPT, MERGE_SCRIPT and SIZING_SCRIPT override the extracted blocks (tests/review-gate-mutations.sh).
 set -uo pipefail
 
@@ -188,12 +188,13 @@ if [ -n "${SIZING_SCRIPT:-}" ]; then
 fi
 
 # Only the verdict checks invoke these two blocks. A normal run exercises every section.
-if [[ -n "${VERDICT_SCRIPT:-}${VALIDATOR_SCRIPT:-}" && -z "${ROUTER_SCRIPT:-}${MERGE_SCRIPT:-}${LEASE_SCRIPT:-}" ]]; then
+if [[ -n "${VERDICT_SCRIPT:-}${VALIDATOR_SCRIPT:-}" && -z "${ROUTER_SCRIPT:-}${MERGE_SCRIPT:-}${LEASE_SCRIPT:-}${CLAUDE_AUTH_SCRIPT:-}" ]]; then
   run_verdict
   exit "$failed"
 fi
 
 ROUTER="$(block ROUTER_SCRIPT 'REVIEW ROUTER')" || exit 1
+CLAUDE_AUTH="$(block CLAUDE_AUTH_SCRIPT 'CLAUDE AUTH')" || exit 1
 LEASE="$(block LEASE_SCRIPT 'REVIEW LEASE')" || exit 1
 MERGE="$(block MERGE_SCRIPT 'REVIEW MERGE')" || exit 1
 
@@ -212,6 +213,7 @@ echo "$calls" > "$FAKE_DIR/curl.count"
 out=""
 while [ $# -gt 0 ]; do [ "$1" != -o ] || out="$2"; shift; done
 cp "$FAKE_BODY" "$out" # a failed transfer can still leave a body behind
+ls -ld "$(dirname "$out")" "$out" | cut -c1-10 > "$FAKE_DIR/curl.modes"
 if [ "${FAKE_CURL_EXIT:-0}" != 0 ]; then printf 000; exit "$FAKE_CURL_EXIT"; fi
 status="${FAKE_STATUS:-200}"
 if [ -n "${FAKE_STATUSES:-}" ]; then
@@ -229,6 +231,10 @@ CURL
 chmod +x "$TMP/bin/curl"
 FUTURE=4102444800 # 2100-01-01
 TOKEN=0123456789abcdef0123456789abcdef
+# Synthetic fixtures assembled from components to exercise the production credential format.
+SETUP_TOKEN="$(printf '%s-%s-%s-%s' sk ant oat01 Fixture_Claude_Review_0123456789abcdefghijklmnopqrstuvwxyz)"
+identity() { printf 'v1.%s.%s.%s' "$1" "$(printf '%s' "$2" | base64 | tr '+/' '\055_' | tr -d '=\n')" AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA; }
+ORIGIN_TOKEN="$(identity 12345 hwhh/fixture)"
 win() { printf '{"bucket":"b","kind":"weekly","state":"%s","usedPercent":%s,"resetsAt":%s}' "$1" "$2" "${3:-$FUTURE}"; }
 quota() { printf '{"state":"reported","windows":[%s]}' "$1"; }
 used() { quota "$(win reported "$1")"; }
@@ -257,6 +263,98 @@ route() {
 }
 has() { result "$1" "$(grep -qF -- "$3" "$2" && echo 1)" "no '$3' in $(cat "$2")"; }
 lacks() { result "$1" "$(grep -qF -- "$3" "$2" || echo 1)" "'$3' in $2"; }
+
+calls() { cat "$TMP/curl.count" 2> /dev/null || echo 0; }
+
+# --- Claude setup token ------------------------------------------------------------------------
+# Use a body file so fixtures with trailing LF or NUL reach the actual byte validator.
+run_claude_auth() {
+  rm -rf "$TMP/c-auth" "$TMP/curl.args" "$TMP/curl.allargs" "$TMP/curl.stdin" "$TMP/curl.count" "$TMP/curl.modes"
+  mkdir -p "$TMP/c-auth/temp" "$TMP/c-auth/home"
+  : > "$TMP/c-auth/out"
+  : > "$TMP/c-auth/env"
+  env PATH="$TMP/bin:$PATH" GITHUB_OUTPUT="$TMP/c-auth/out" GITHUB_ENV="$TMP/c-auth/env" HOME="$TMP/c-auth/home" \
+    RUNNER_TEMP="$TMP/c-auth/temp" FAKE_DIR="$TMP" FAKE_BODY="$TMP/claude-body" FAKE_STATUS=200 FAKE_CURL_EXIT=0 \
+    GITHUB_REPOSITORY_ID=12345 GITHUB_REPOSITORY=Hwhh/Fixture SOURCE_NODE="$(command -v node)" \
+    SHIPYARD_REVIEW_BROKER_TOKEN="$ORIGIN_TOKEN" SHIPYARD_REVIEW_BROKER_URL="$BROKER" "$@" \
+    bash "$CLAUDE_AUTH" > "$TMP/c-auth/log" 2>&1
+  astatus=$?
+}
+claude_auth() {
+  local name="$1" want="$2" got
+  shift 2
+  run_claude_auth "$@"
+  got="$(output token "$TMP/c-auth/out")"
+  if [ "$want" = true ]; then
+    result "Claude auth: $name" "$([ "$astatus" -eq 0 ] && [ "$got" = "$(cat "$TMP/claude-body")" ] &&
+      [ "$(cat "$TMP/c-auth/log")" = "::add-mask::$got" ] && echo 1)" "token missing, changed or unmasked"
+  else
+    result "Claude auth: $name" "$([ "$astatus" -eq 0 ] && [ ! -s "$TMP/c-auth/out" ] &&
+      grep -q '^::warning::no Claude credential: ' "$TMP/c-auth/log" && ! grep -qF -- "$SETUP_TOKEN" "$TMP/c-auth/log" && echo 1)" "credential refusal failed"
+  fi
+  result "Claude auth: $name cleans all staged files and exports no environment" \
+    "$([ -z "$(ls -A "$TMP/c-auth/temp")" ] && [ -z "$(ls -A "$TMP/c-auth/home")" ] && [ ! -s "$TMP/c-auth/env" ] && echo 1)" "residual credential"
+}
+run_claude_auth_checks() {
+  printf '%s' "$SETUP_TOKEN" > "$TMP/claude-body"
+  claude_auth "valid response" true
+  result "Claude auth: one broker call" "$([ "$(calls)" = 1 ] && echo 1)" "unexpected request count"
+  has "Claude auth: correct broker endpoint" "$TMP/curl.args" "$BROKER/claude/token"
+  has "Claude auth: explicit GET" "$TMP/curl.args" "GET"
+  has "Claude auth: curl config disabled" "$TMP/curl.args" "--disable"
+  has "Claude auth: bounded time" "$TMP/curl.args" "30"
+  has "Claude auth: bounded body" "$TMP/curl.args" "4109"
+  result "Claude auth: staged body and directory are owner-only" \
+    "$([ "$(cat "$TMP/curl.modes")" = $'drwx------\n-rw-------' ] && echo 1)" "insecure staging"
+  result "Claude auth: bearer only on stdin" "$([ "$(cat "$TMP/curl.stdin")" = "Authorization: Bearer $ORIGIN_TOKEN" ] &&
+    ! grep -qF -- "$ORIGIN_TOKEN" "$TMP/curl.allargs" "$TMP/c-auth/out" "$TMP/c-auth/log" && echo 1)" "bearer missing or leaked"
+  for status in 401 403 503 302; do claude_auth "HTTP $status refused" false FAKE_STATUS="$status"; done
+  claude_auth "failed transfer with a body is refused" false FAKE_CURL_EXIT=7
+  for body in '' BadGateway "${SETUP_TOKEN:0:35}" "$SETUP_TOKEN!" "$SETUP_TOKEN " " $SETUP_TOKEN"; do
+    printf '%s' "$body" > "$TMP/claude-body"
+    claude_auth "invalid token format" false
+  done
+  printf '%s\n' "$SETUP_TOKEN" > "$TMP/claude-body"
+  claude_auth "trailing newline refused" false
+  printf '%s\0' "$SETUP_TOKEN" > "$TMP/claude-body"
+  claude_auth "NUL refused" false
+  printf '%s%4096s' "$SETUP_TOKEN" '' | tr ' ' a > "$TMP/claude-body"
+  claude_auth "oversize response refused" false
+  printf '%s%4096s' "${SETUP_TOKEN:0:13}" '' | tr ' ' a > "$TMP/claude-body"
+  claude_auth "maximum legal response" true
+  printf '%s' "${SETUP_TOKEN:0:37}" > "$TMP/claude-body"
+  claude_auth "minimum legal response" true
+  printf '%s' "$SETUP_TOKEN" > "$TMP/claude-body"
+  for bearer in '' "$TOKEN" "$(identity 54321 hwhh/fixture)" "$(identity 12345 hwhh/other)" "$ORIGIN_TOKEN!" "${ORIGIN_TOKEN%?}" "$ORIGIN_TOKEN"$'\n'; do
+    claude_auth "shared, foreign or malformed identity refused" false SHIPYARD_REVIEW_BROKER_TOKEN="$bearer"
+    result "Claude auth: refused identity sends no request" "$([ "$(calls)" = 0 ] && echo 1)" "unexpected broker request"
+  done
+  for bad in '' 012345 9007199254740992; do
+    claude_auth "invalid repository ID refused" false GITHUB_REPOSITORY_ID="$bad"
+    result "Claude auth: invalid repository ID sends no request" "$([ "$(calls)" = 0 ] && echo 1)" "unexpected broker request"
+  done
+  for bad in '' hwhh/other hwhh/..; do
+    claude_auth "invalid repository slug refused" false GITHUB_REPOSITORY="$bad"
+    result "Claude auth: invalid repository slug sends no request" "$([ "$(calls)" = 0 ] && echo 1)" "unexpected broker request"
+  done
+  for bad in "${BAD_URLS[@]}"; do
+    claude_auth "invalid broker URL '$bad' refused" false SHIPYARD_REVIEW_BROKER_URL="$bad"
+    result "Claude auth: invalid broker URL sends no request" "$([ "$(calls)" = 0 ] && echo 1)" "unexpected broker request"
+  done
+  for good in "${GOOD_URLS[@]}"; do
+    claude_auth "valid broker URL '$good'" true SHIPYARD_REVIEW_BROKER_URL="$good"
+    has "Claude auth: uses configured origin" "$TMP/curl.args" "$good/claude/token"
+    has "Claude auth: no proxy" "$TMP/curl.args" "--noproxy"
+    has "Claude auth: only configured protocol" "$TMP/curl.args" "=${good%%:*}"
+    result "Claude auth: no redirect" "$(grep -qE '^-[A-Za-z]*L$|^--location' "$TMP/curl.args" || echo 1)" "curl follows redirects"
+  done
+}
+
+# Auth mutants exercise only this block instead of rerunning the other provider suites.
+if [ -n "${CLAUDE_AUTH_SCRIPT:-}" ]; then
+  run_claude_auth_checks
+  exit "$failed"
+fi
 
 route "headroom: least used first" codex claude false "$(usage "$(used 50)" "$(used 30)")"
 route "headroom: Claude when it is less used" claude codex false "$(usage "$(used 30)" "$(used 50)")"
@@ -391,7 +489,7 @@ merge() {
   rm -f "$MERGED_VERDICT"
   : > "$TMP/m/out"
   env PATH="$TMP/m/bin:$PATH" HOME="$TMP/m/home" RUNNER_TEMP="$TMP/m/temp" GITHUB_OUTPUT="$TMP/m/out" \
-    CLAUDE_OUTCOME= CLAUDE_FILE= CODEX_OUTCOME= FALLBACK_OUTCOME= FALLBACK_FILE= "$@" \
+    CLAUDE_SETUP_TOKEN= CLAUDE_OUTCOME= CLAUDE_FILE= CODEX_OUTCOME= FALLBACK_OUTCOME= FALLBACK_FILE= "$@" \
     bash "$MERGE" > "$TMP/m/log" 2>&1
   status=$?
   got="$(cat "$TMP/m/out")"
@@ -520,6 +618,22 @@ merge "an unreadable auth file rejects" 1 "" CODEX_OUTCOME=success
 rm "$MH/.codex/auth.leased.json"
 merge "with a readable login the clean verdict passes" 0 codex CODEX_OUTCOME=success
 
+# The setup token is checked even without a Codex login (and even if Codex supplied the result).
+merge_reset
+codex_file "$VERDICT"
+merge "Codex after Claude auth refusal" 0 codex CLAUDE_OUTCOME=skipped CODEX_OUTCOME=success
+merge "no reviewer after Claude auth refusal" 1 "" CLAUDE_OUTCOME=skipped CODEX_OUTCOME=skipped FALLBACK_OUTCOME=skipped
+codex_file "$(leak "${SETUP_TOKEN:0:24}")"
+merge "setup token canary: first 24 characters" 1 "" CODEX_OUTCOME=success CLAUDE_SETUP_TOKEN="$SETUP_TOKEN"
+c="${SETUP_TOKEN:15:1}"
+codex_file "$(leak "$(printf '\\u%04x' "'$c")${SETUP_TOKEN:16:23}")"
+merge "setup token canary: JSON-escaped window" 1 "" CODEX_OUTCOME=success CLAUDE_SETUP_TOKEN="$SETUP_TOKEN"
+claude_file "$(leak "${SETUP_TOKEN: -24}")"
+merge "setup token canary: primary Claude verdict" 1 "" CLAUDE_OUTCOME=success "CLAUDE_FILE=$CLAUDE_EXECUTION" CLAUDE_SETUP_TOKEN="$SETUP_TOKEN"
+merge "setup token canary: fallback Claude verdict" 1 "" CODEX_OUTCOME=failure FALLBACK_OUTCOME=success "FALLBACK_FILE=$CLAUDE_EXECUTION" CLAUDE_SETUP_TOKEN="$SETUP_TOKEN"
+claude_file "$(leak "${SETUP_TOKEN: -23}")"
+merge "setup token canary: 23 characters pass" 0 claude CLAUDE_OUTCOME=success "CLAUDE_FILE=$CLAUDE_EXECUTION" CLAUDE_SETUP_TOKEN="$SETUP_TOKEN"
+
 # --- lease -------------------------------------------------------------------------------------
 mode_of() { ls -l "$1" | cut -c1-10; }
 
@@ -554,7 +668,6 @@ lease() {
       && grep -q '^::warning::no Codex lease: ' "$TMP/l/log" && echo 1)" "status $lstatus, leased '$got': $(tail -n 2 "$TMP/l/log")"
   fi
 }
-calls() { cat "$TMP/curl.count" 2> /dev/null || echo 0; }
 LOGIN="$(auth "$REFRESH" one)"
 
 lease "200 with a refresh token" true "$LOGIN"
@@ -603,6 +716,8 @@ for good in "${GOOD_URLS[@]}"; do
   has "lease: broker URL '$good': its own scheme only" "$TMP/curl.args" "=${good%%:*}"
   result "lease: broker URL '$good': no redirects" "$(grep -qE '^-[A-Za-z]*L$|^--location' "$TMP/curl.args" || echo 1)" "curl follows redirects"
 done
+
+run_claude_auth_checks
 
 run_verdict
 run_sizing
