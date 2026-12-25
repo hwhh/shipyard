@@ -634,6 +634,9 @@ jobs:
         id: route
         if: ${{ steps.scope.outputs.pin_only != 'true' }}
         env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           TIER: ${{ steps.size.outputs.tier }}
           LINES: ${{ steps.size.outputs.lines }}
           FILES: ${{ steps.size.outputs.files }}
@@ -677,6 +680,7 @@ jobs:
 
           route() { # FIRST SECOND LAST_RESORT USAGE REASON
             {
+              echo "writer=$writer"
               echo "first=$1"; echo "second=$2"; echo "last_resort=$3"; echo "usage=$4"; echo "reason=$5"
               echo "claude_usage=$claude_usage"; echo "codex_usage=$codex_usage"
               echo "claude_model=claude-opus-5-5"; echo "claude_effort=xhigh"
@@ -684,6 +688,7 @@ jobs:
             } >> "$GITHUB_OUTPUT"
             {
               echo "### Review routing"
+              echo "- writer: $writer"
               echo "- tier: ${TIER} (lines ${LINES:-?}, files ${FILES:-?}, bump: ${BUMP:-none})"
               echo "- order: $1, $2${5:+ ($5)}"
               [ "$3" != true ] || echo "- last resort: $4"
@@ -691,6 +696,32 @@ jobs:
             } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
             [ "$1" != none ] || echo "::error::no reviewer available: $5"
           }
+
+          # Branch and co-author hints are untrusted. Only a fixed family label leaves the parser.
+          # Walk the whole PR range so an unmarked follow-up cannot hide an earlier writer.
+          sha='^[0-9a-f]{40}$'
+          if [[ ! "${BASE_SHA:-}" =~ $sha || ! "${HEAD_SHA:-}" =~ $sha ]]; then
+            echo "::error::invalid review commit IDs"
+            exit 1
+          fi
+          if ! writer=$(git log --no-merges --no-notes --no-show-signature \
+            --format='%(trailers:key=Co-authored-by,valueonly,unfold)' "$BASE_SHA^{commit}..$HEAD_SHA^{commit}" -- 2>/dev/null |
+            LC_ALL=C awk '
+              BEGIN {
+                claude = ENVIRON["EVENT_HEAD_REF"] ~ /^(chunk\/)?claude[-\/].+/
+                codex = ENVIRON["EVENT_HEAD_REF"] ~ /^(chunk\/)?codex[-\/].+/
+              }
+              tolower($0) ~ /^claude([[:blank:]]+[a-z0-9][a-z0-9.-]*)*[[:blank:]]+<noreply@anthropic\.com>$/ { claude = 1 }
+              tolower($0) ~ /^codex[[:blank:]]+<codex@openai\.com>$/ { codex = 1 }
+              END { print (claude && codex ? "conflict" : claude ? "claude" : codex ? "codex" : "unknown") }
+            '); then
+            echo "::error::cannot read PR writer history"
+            exit 1
+          fi
+          if [ "$writer" = conflict ]; then
+            route none none false unknown "conflicting writer hints"
+            exit 1
+          fi
 
           providers="${PROVIDERS:-$DEFAULT_PROVIDERS}"
           if [[ ! "$providers" =~ ^(claude|codex)(,(claude|codex))?$ ]] || [ "$providers" = claude,claude ] || [ "$providers" = codex,codex ]; then
@@ -749,6 +780,10 @@ jobs:
             jq -r '"- \(.p): \(.state)\(if .max then " (max \(.max)% used)" else "" end)",
               (.windows[] | "  - \(.kind): \(.state) \(.used // "?")% used, resets \(if (.reset | type) == "number" then (.reset | floor | todate) else "?" end)")' <<< "$row" >> "$tmp/summary"
             case "$p" in claude) claude_usage="$state" ;; codex) codex_usage="$state" ;; esac
+            if [ "$p" = "$writer" ]; then
+              reason+="${reason:+; }$p wrote the PR"
+              continue
+            fi
             if [ "$state" = exhausted ]; then
               reason+="${reason:+; }$p exhausted until $(jq -r '.reset | floor | todate' <<< "$row")"
               continue
@@ -2126,6 +2161,7 @@ jobs:
 
           mv "$verdict" "$RUNNER_TEMP/review-verdict.json"
           echo "provider=$provider" >> "$GITHUB_OUTPUT"
+          echo "- reviewer: $provider" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           echo "review verdict from $provider"
           # END TESTABLE REVIEW MERGE
       - name: Adjudicate prior blocking findings
@@ -2596,6 +2632,7 @@ jobs:
           EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PROVIDER: ${{ steps.review.outputs.provider }}
+          WRITER: ${{ steps.route.outputs.writer }}
           CLAUDE_USAGE: ${{ steps.route.outputs.claude_usage }}
           CODEX_USAGE: ${{ steps.route.outputs.codex_usage }}
         run: |
@@ -2681,7 +2718,9 @@ jobs:
           BODY=$(
             printf '%s\n' "$MARK"
             if [ -n "$checkpoint" ]; then printf '%s\n' "$checkpoint"; fi
-            printf '%s\n\n%s\n' "$HEAD" "$REPORT"
+            printf '%s\n\n' "$HEAD"
+            if [ -n "${WRITER:-}" ]; then printf 'Writer: %s\n\n' "$WRITER"; fi
+            printf '%s\n' "$REPORT"
           )
           if [ -n "$CID" ]; then
             gh api -X PATCH "repos/$REPO/issues/comments/$CID" -f body="$BODY" >/dev/null && echo "updated sticky comment $CID"

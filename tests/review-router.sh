@@ -240,6 +240,18 @@ quota() { printf '{"state":"reported","windows":[%s]}' "$1"; }
 used() { quota "$(win reported "$1")"; }
 usage() { printf '{"schema":1,"observedAt":"2026-11-05T00:00:00Z","providers":{"claude":{"quota":%s},"codex":{"quota":%s,"lease":{"held":false}}}}' "$1" "$2"; }
 
+# Real commit history, no PR checkout. A base co-author must never count toward the PR.
+route_repo="$TMP/route.git"
+git init -q --bare --template= "$route_repo" || exit 1
+tree="$(git -C "$route_repo" mktree < /dev/null)" || exit 1
+route_commit() {
+  git -C "$route_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree "$tree" -m edit "$@"
+}
+codex_trailer="Co-authored-by: Codex <codex@openai.com>"
+claude_trailer="Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>"
+route_base="$(route_commit -m "$codex_trailer")" || exit 1
+route_head="$(route_commit -p "$route_base")" || exit 1
+
 # run_router BODY [ENV=VALUE...]: runs the router with the broker answering BODY; sets $rstatus
 run_router() {
   printf '%s' "$1" > "$TMP/body"
@@ -248,6 +260,7 @@ run_router() {
   : > "$TMP/summary"
   rm -f "$TMP/curl.args" "$TMP/curl.stdin"
   env PATH="$TMP/bin:$PATH" GITHUB_OUTPUT="$TMP/route.out" GITHUB_STEP_SUMMARY="$TMP/summary" \
+    GIT_DIR="$route_repo" BASE_SHA="$route_base" HEAD_SHA="$route_head" EVENT_HEAD_REF=feature/ordinary \
     TIER=medium LINES=10 FILES=2 BUMP=none PROVIDERS= SHIPYARD_REVIEW_BROKER_TOKEN="$TOKEN" \
     FAKE_DIR="$TMP" FAKE_BODY="$TMP/body" FAKE_STATUS=200 FAKE_CURL_EXIT=0 SHIPYARD_REVIEW_BROKER_URL="$BROKER" "$@" \
     bash "$ROUTER" > "$TMP/route.log" 2>&1
@@ -355,6 +368,48 @@ if [ -n "${CLAUDE_AUTH_SCRIPT:-}" ]; then
   run_claude_auth_checks
   exit "$failed"
 fi
+
+prefer_claude="$(usage "$(used 10)" "$(used 50)")"
+prefer_codex="$(usage "$(used 50)" "$(used 10)")"
+route "Codex branch excludes the quota winner" claude none false "$prefer_codex" EVENT_HEAD_REF=codex/task
+has "router: known writer in the job summary" "$TMP/summary" "- writer: codex"
+has "router: known writer for the sticky" "$TMP/route.out" "writer=codex"
+route "Claude branch excludes the fallback" codex none false "$prefer_codex" EVENT_HEAD_REF=chunk/claude-task
+route "disabled opposite blocks" none none false "$prefer_codex" EVENT_HEAD_REF=claude/task PROVIDERS=claude
+route "exhausted opposite blocks" none none false "$(usage "$(used 100)" "$(used 10)")" EVENT_HEAD_REF=chunk/codex-task
+route "unknown budget keeps the opposite only" codex none true '{}' EVENT_HEAD_REF=claude-task
+
+claude_commit="$(route_commit -p "$route_base" -m "$claude_trailer")"
+follow_up="$(route_commit -p "$claude_commit")"
+route "earlier Claude model trailer under an unmarked follow-up" codex none false "$prefer_claude" HEAD_SHA="$follow_up"
+codex_commit="$(route_commit -p "$route_base" -m "$codex_trailer")"
+route "Codex trailer alone" claude none false "$prefer_codex" HEAD_SHA="$codex_commit"
+route "agreeing signals" claude none false "$prefer_claude" HEAD_SHA="$codex_commit" EVENT_HEAD_REF=chunk/codex/task
+merge_commit="$(route_commit -p "$route_head" -p "$codex_commit" -m "$claude_trailer")"
+route "merge trailer ignored but second parent counted" claude none false "$prefer_codex" HEAD_SHA="$merge_commit"
+
+malformed="$(route_commit -p "$route_base" -m "$codex_trailer"$'\nexample in prose' \
+  -m $'Co-authored-by: Claudette <noreply@anthropic.com>\nCo-authored-by: Codex <MARK@example.invalid>')"
+for ref in Codex/task codex- chunk/claudette/task topic/claude-task 'topic/MARK$(touch $FAKE_DIR/MARK)'; do
+  route "non-markers preserve quota order" claude codex false "$prefer_claude" HEAD_SHA="$malformed" EVENT_HEAD_REF="$ref"
+done
+has "router: unknown writer in the job summary" "$TMP/summary" "- writer: unknown"
+has "router: unknown writer for the sticky" "$TMP/route.out" "writer=unknown"
+result "router: hints remain data" "$([ ! -e "$TMP/MARK" ] && ! grep -q MARK "$TMP/route.log" "$TMP/route.out" "$TMP/summary" && echo 1)" "raw hint leaked or executed"
+
+both="$(route_commit -p "$claude_commit" -m "$codex_trailer")"
+for head in "$claude_commit" "$both"; do
+  ref=codex/task
+  [ "$head" != "$both" ] || ref=ordinary
+  run_router "$prefer_codex" HEAD_SHA="$head" EVENT_HEAD_REF="$ref"
+  result "router: conflicting writers block both slots" "$([ "$rstatus" -ne 0 ] && [ ! -e "$TMP/curl.args" ] &&
+    [ "$(output writer "$TMP/route.out")" = conflict ] && [ "$(output first "$TMP/route.out")" = none ] &&
+    [ "$(output second "$TMP/route.out")" = none ] && echo 1)" "conflict did not stop routing"
+done
+for bad in BASE_SHA= HEAD_SHA=HEAD BASE_SHA=--all HEAD_SHA=0000000000000000000000000000000000000000 HEAD_SHA="$tree"; do
+  run_router "$prefer_claude" "$bad" EVENT_HEAD_REF=codex/task
+  result "router: bad revision or failed walk blocks" "$([ "$rstatus" -ne 0 ] && [ ! -s "$TMP/route.out" ] && [ ! -e "$TMP/curl.args" ] && echo 1)" "routed without history"
+done
 
 route "headroom: least used first" codex claude false "$(usage "$(used 50)" "$(used 30)")"
 route "headroom: Claude when it is less used" claude codex false "$(usage "$(used 30)" "$(used 50)")"
@@ -488,7 +543,8 @@ merge() {
   shift 3
   rm -f "$MERGED_VERDICT"
   : > "$TMP/m/out"
-  env PATH="$TMP/m/bin:$PATH" HOME="$TMP/m/home" RUNNER_TEMP="$TMP/m/temp" GITHUB_OUTPUT="$TMP/m/out" \
+  : > "$TMP/m/summary"
+  env GITHUB_STEP_SUMMARY="$TMP/m/summary" PATH="$TMP/m/bin:$PATH" HOME="$TMP/m/home" RUNNER_TEMP="$TMP/m/temp" GITHUB_OUTPUT="$TMP/m/out" \
     CLAUDE_SETUP_TOKEN= CLAUDE_OUTCOME= CLAUDE_FILE= CODEX_OUTCOME= FALLBACK_OUTCOME= FALLBACK_FILE= "$@" \
     bash "$MERGE" > "$TMP/m/log" 2>&1
   status=$?
@@ -500,6 +556,7 @@ merge() {
       want_output="$(cat "$TMP/m/temp/codex-verdict.json")"
     fi
     result "merge: $name" "$([ "$status" -eq 0 ] && [ "$got" = "provider=$provider" ] &&
+      grep -qF -- "- reviewer: $provider" "$TMP/m/summary" &&
       [ -f "$MERGED_VERDICT" ] && [ "$(cat "$MERGED_VERDICT")" = "$want_output" ] &&
       [ "$(ls -l "$MERGED_VERDICT" | cut -c1-10)" = -rw------- ] && echo 1)" \
       "status $status, provider '$got': $(tail -n 2 "$TMP/m/log")"
