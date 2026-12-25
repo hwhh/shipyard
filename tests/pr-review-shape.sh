@@ -178,6 +178,10 @@ check "the pipeline runs in order" test "$(for id in reach size route history so
 
 broker='${{ secrets.SHIPYARD_REVIEW_BROKER_TOKEN }}'
 route="$(step_id route)"
+check "routing uses the event branch and exact commits" test "$(grep -cxF \
+  -e '          EVENT_HEAD_REF: ${{ github.event.pull_request.head.ref }}' \
+  -e '          BASE_SHA: ${{ github.event.pull_request.base.sha }}' \
+  -e '          HEAD_SHA: ${{ github.event.pull_request.head.sha }}' "$route")" -eq 3
 lease="$(step_id lease)"
 claude_auth="$(step_id claude_auth)"
 codex="$(step_id codex)"
@@ -349,6 +353,7 @@ check "publisher checks freshness before its first mutation" test "$(grep -n 'EN
 # The sticky comment and the approval name the provider that wrote the verdict, labelled by its own usage.
 sticky="$(step_named 'Post review summary (sticky comment)')"
 approve="$(step_named 'Approve review with no blocking findings')"
+check "the sticky step reads the writer from routing" contains_line "$sticky" '          WRITER: ${{ steps.route.outputs.writer }}'
 check "the sticky step reads the verdict's author and each provider's usage" test "$(grep -cxF \
   -e '          PROVIDER: ${{ steps.review.outputs.provider }}' \
   -e '          CLAUDE_USAGE: ${{ steps.route.outputs.claude_usage }}' \
@@ -394,6 +399,17 @@ run_step() {
 }
 # sticky_says WANT ENV=VALUE...: LAST_RESORT and USAGE describe the provider routed first, as the router writes them
 sticky_says() { local want="$1"; shift; run_step "$sticky" "$default_verdict" "$@"; grep -qF -- "✅ **Reviewed by $want.** ok" "$TMP/gh.log"; }
+sticky_writer() {
+  sticky_says "Codex" PROVIDER=codex CLAUDE_USAGE=headroom CODEX_USAGE=headroom WRITER="$1" &&
+    grep -qxF "Writer: $1" "$TMP/gh.log"
+}
+check "sticky: known writer alongside actual reviewer" sticky_writer claude
+check "sticky: mixed writers are explicit" sticky_writer mixed
+check "sticky: unknown writer is explicit" sticky_writer unknown
+check "sticky: Codex reviewing a Codex writer labels fallback and actual usage" \
+  sticky_says "Codex (low headroom) — same-family fallback" PROVIDER=codex WRITER=codex CLAUDE_USAGE=headroom CODEX_USAGE=low
+check "sticky: Claude reviewing a Claude writer labels fallback" \
+  sticky_says "Claude — same-family fallback" PROVIDER=claude WRITER=claude CLAUDE_USAGE=headroom CODEX_USAGE=unknown
 check "sticky: Codex low after an unknown Claude is labelled low" \
   sticky_says "Codex (low headroom)" PROVIDER=codex CLAUDE_USAGE=unknown CODEX_USAGE=low LAST_RESORT=true USAGE=unknown
 check "sticky: Codex unknown after a low Claude is labelled unknown" \

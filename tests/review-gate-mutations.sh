@@ -423,6 +423,7 @@ verdict_text="$(<"$TMP/verdict")"
 bash "$ROOT/scripts/extract-inline-block.sh" "$WORKFLOW" "REVIEW VERDICT VALIDATOR" > "$TMP/validator" || exit 1
 validator_text="$(<"$TMP/validator")"
 router_mutant() { block_mutant "router: $1" review-router ROUTER_SCRIPT "$router_text" replace_first "$2" "$3"; }
+router_mutant "lets quota put the writer first" 'sort_by(.p == $writer)' '.'
 router_mutant "ignores the environment's broker URL" 'BROKER_URL="${SHIPYARD_REVIEW_BROKER_URL:-}"' 'BROKER_URL=http://192.0.2.1:8787'
 router_mutant "carries on without a valid broker URL" $'  echo "::error::SHIPYARD_REVIEW_BROKER_URL is not a valid http(s)://host[:port]"\n  exit 1' '  echo "::warning::no url"'
 router_mutant "accepts any scheme" "'^https?://" "'^[a-z]+://"
