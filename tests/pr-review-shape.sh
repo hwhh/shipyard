@@ -405,6 +405,10 @@ sticky_writer() {
 }
 check "sticky: known writer alongside actual reviewer" sticky_writer claude
 check "sticky: unknown writer is explicit" sticky_writer unknown
+check "sticky: Codex reviewing a Codex writer labels fallback and actual usage" \
+  sticky_says "Codex (low headroom) — same-family fallback" PROVIDER=codex WRITER=codex CLAUDE_USAGE=headroom CODEX_USAGE=low
+check "sticky: Claude reviewing a Claude writer labels fallback" \
+  sticky_says "Claude — same-family fallback" PROVIDER=claude WRITER=claude CLAUDE_USAGE=headroom CODEX_USAGE=unknown
 check "sticky: Codex low after an unknown Claude is labelled low" \
   sticky_says "Codex (low headroom)" PROVIDER=codex CLAUDE_USAGE=unknown CODEX_USAGE=low LAST_RESORT=true USAGE=unknown
 check "sticky: Codex unknown after a low Claude is labelled unknown" \

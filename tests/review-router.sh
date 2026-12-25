@@ -371,22 +371,25 @@ fi
 
 prefer_claude="$(usage "$(used 10)" "$(used 50)")"
 prefer_codex="$(usage "$(used 50)" "$(used 10)")"
-route "Codex branch excludes the quota winner" claude none false "$prefer_codex" EVENT_HEAD_REF=codex/task
+route "Codex writer goes last despite having more quota" claude codex false "$prefer_codex" EVENT_HEAD_REF=codex/task
 has "router: known writer in the job summary" "$TMP/summary" "- writer: codex"
 has "router: known writer for the sticky" "$TMP/route.out" "writer=codex"
-route "Claude branch excludes the fallback" codex none false "$prefer_codex" EVENT_HEAD_REF=chunk/claude-task
-route "disabled opposite blocks" none none false "$prefer_codex" EVENT_HEAD_REF=claude/task PROVIDERS=claude
-route "exhausted opposite blocks" none none false "$(usage "$(used 100)" "$(used 10)")" EVENT_HEAD_REF=chunk/codex-task
-route "unknown budget keeps the opposite only" codex none true '{}' EVENT_HEAD_REF=claude-task
+route "Claude writer goes last despite having more quota" codex claude false "$prefer_claude" EVENT_HEAD_REF=chunk/claude-task
+route "disabled Codex leaves Claude" claude none false "$prefer_codex" EVENT_HEAD_REF=claude/task PROVIDERS=claude
+route "exhausted Claude leaves Codex" codex none false "$(usage "$(used 100)" "$(used 10)")" EVENT_HEAD_REF=chunk/codex-task
+route "an exhausted writer cannot be a fallback" codex none false "$(usage "$(used 100)" "$(used 10)")" EVENT_HEAD_REF=claude/task
+route "a disabled writer cannot be a fallback" claude none false "$prefer_codex" EVENT_HEAD_REF=codex/task PROVIDERS=claude
+route "disabled opposite and exhausted writer leave no reviewer" none none false "$(usage "$(used 100)" "$(used 10)")" EVENT_HEAD_REF=claude/task PROVIDERS=claude
+route "unknown budgets keep the opposite first" codex claude true '{}' EVENT_HEAD_REF=claude-task
 
 claude_commit="$(route_commit -p "$route_base" -m "$claude_trailer")"
 follow_up="$(route_commit -p "$claude_commit")"
-route "earlier Claude model trailer under an unmarked follow-up" codex none false "$prefer_claude" HEAD_SHA="$follow_up"
+route "earlier Claude model trailer under an unmarked follow-up" codex claude false "$prefer_claude" HEAD_SHA="$follow_up"
 codex_commit="$(route_commit -p "$route_base" -m "$codex_trailer")"
-route "Codex trailer alone" claude none false "$prefer_codex" HEAD_SHA="$codex_commit"
-route "agreeing signals" claude none false "$prefer_claude" HEAD_SHA="$codex_commit" EVENT_HEAD_REF=chunk/codex/task
+route "Codex trailer alone" claude codex false "$prefer_codex" HEAD_SHA="$codex_commit"
+route "agreeing signals" claude codex false "$prefer_claude" HEAD_SHA="$codex_commit" EVENT_HEAD_REF=chunk/codex/task
 merge_commit="$(route_commit -p "$route_head" -p "$codex_commit" -m "$claude_trailer")"
-route "merge trailer ignored but second parent counted" claude none false "$prefer_codex" HEAD_SHA="$merge_commit"
+route "merge trailer ignored but second parent counted" claude codex false "$prefer_codex" HEAD_SHA="$merge_commit"
 
 malformed="$(route_commit -p "$route_base" -m "$codex_trailer"$'\nexample in prose' \
   -m $'Co-authored-by: Claudette <noreply@anthropic.com>\nCo-authored-by: Codex <MARK@example.invalid>')"
@@ -419,6 +422,8 @@ route "85% used is low" codex claude false "$(usage "$(used 85)" "$(used 84.9)")
 route "both low: least used first, last resort" codex claude true "$(usage "$(quota "$(win reported 10),$(win reported 90)")" "$(used 86)")"
 check_usage() { result "router: $1" "$([ "$(output usage "$TMP/route.out")" = "$2" ] && echo 1)" "usage $(output usage "$TMP/route.out")"; }
 check_usage "a low first is labelled low" low
+route "a low opposite takes precedence over writer headroom" codex claude true "$(usage "$(used 10)" "$(used 90)")" EVENT_HEAD_REF=claude/task
+check_usage "usage follows the preferred reviewer" low
 route "low tie goes to Claude whatever the kill-switch order" claude codex true "$(usage "$(used 90)" "$(used 90)")" PROVIDERS=codex,claude
 # states NAME WANT_CLAUDE WANT_CODEX: each provider's own state, whichever is routed first
 states() {

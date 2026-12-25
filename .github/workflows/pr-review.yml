@@ -647,9 +647,9 @@ jobs:
         run: |
           # BEGIN TESTABLE REVIEW ROUTER
           # Writes `writer` from the branch and non-merge co-author trailers. A known writer (claude or codex)
-          # is excluded from both slots. `writer=unknown` keeps quota routing. Conflicting hints set `writer=conflict`
-          # and fail with both slots set to `none` before calling the broker.
-          # Orders the allowed reviewers by the usage the broker reports and writes `first` and `second` (a
+          # comes last among eligible reviewers. `writer=unknown` keeps quota routing. Conflicting hints set
+          # `writer=conflict` and fail with both slots set to `none` before calling the broker.
+          # Writes the allowed reviewers in routing order as `first` and `second` (a
           # provider or none), `last_resort` (true when `first` has no proven headroom), `usage` (first's state),
           # `claude_usage` and `codex_usage` (each provider's own state, unknown when not reported or disabled)
           # and fixed models and efforts. Providers with measured usage are ordered by lowest maximum used
@@ -751,7 +751,7 @@ jobs:
 
           # One row per allowed provider, in routing order: provider, state, max used %, reset (epoch), windows.
           # A model-scoped window cannot establish the budget of the model a review runs, so it is listed only.
-          jq -c --arg allowed "$providers" '
+          jq -c --arg allowed "$providers" --arg writer "$writer" '
             def pct: type == "number" and . >= 0 and . <= 100;
             def whole: type == "number" and floor == .;
             def counted: type == "object" and (.state == "reported" or .state == "exhausted") and .scoped != true;
@@ -775,6 +775,7 @@ jobs:
             | (map(select(.state == "headroom" or .state == "low")) | sort_by(.max, .p))
               + (map(select(.state == "unknown")) | sort_by(.p))
               + map(select(.state == "exhausted"))
+            | if $writer != "unknown" then sort_by(.p == $writer) else . end
             | .[]
           ' "$tmp/usage" > "$tmp/rows"
 
@@ -784,10 +785,6 @@ jobs:
             jq -r '"- \(.p): \(.state)\(if .max then " (max \(.max)% used)" else "" end)",
               (.windows[] | "  - \(.kind): \(.state) \(.used // "?")% used, resets \(if (.reset | type) == "number" then (.reset | floor | todate) else "?" end)")' <<< "$row" >> "$tmp/summary"
             case "$p" in claude) claude_usage="$state" ;; codex) codex_usage="$state" ;; esac
-            if [ "$p" = "$writer" ]; then
-              reason+="${reason:+; }$p wrote the PR"
-              continue
-            fi
             if [ "$state" = exhausted ]; then
               reason+="${reason:+; }$p exhausted until $(jq -r '.reset | floor | todate' <<< "$row")"
               continue
@@ -2650,6 +2647,7 @@ jobs:
             low) BY="$BY (low headroom)" ;;
             unknown) BY="$BY (usage unknown)" ;;
           esac
+          if [ -n "${WRITER:-}" ] && [ "$PROVIDER" = "$WRITER" ]; then BY="$BY — same-family fallback"; fi
           BLOCK=0; DONE=no; REPORT=""; SUMMARY=""
           verdict="$RUNNER_TEMP/review-verdict.json"
           if [ "$PUBLISH_OUTCOME" = success ] && [ "$HEAD_SHA" = "$EVENT_HEAD_SHA" ] &&
