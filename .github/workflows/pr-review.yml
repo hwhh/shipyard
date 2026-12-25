@@ -646,6 +646,9 @@ jobs:
           SHIPYARD_REVIEW_BROKER_URL: ${{ vars.SHIPYARD_REVIEW_BROKER_URL }}
         run: |
           # BEGIN TESTABLE REVIEW ROUTER
+          # Writes `writer` from the branch and non-merge co-author trailers. A known writer (claude or codex)
+          # is excluded from both slots. `writer=unknown` keeps quota routing. Conflicting hints set `writer=conflict`
+          # and fail with both slots set to `none` before calling the broker.
           # Orders the allowed reviewers by the usage the broker reports and writes `first` and `second` (a
           # provider or none), `last_resort` (true when `first` has no proven headroom), `usage` (first's state),
           # `claude_usage` and `codex_usage` (each provider's own state, unknown when not reported or disabled)
@@ -653,8 +656,9 @@ jobs:
           # percentage across counted windows, then unknown providers. Claude wins ties. Exhausted providers are
           # never routed. Usage is headroom when the maximum is under 85%, low otherwise for measured, usable
           # providers. With no reviewer left, `first=none` and `reason` says why. The merge step then fails the
-          # review. Inputs (env): TIER, LINES, FILES, BUMP, PROVIDERS (variable SHIPYARD_REVIEW_PROVIDERS, the kill
-          # switch), SHIPYARD_REVIEW_BROKER_TOKEN, SHIPYARD_REVIEW_BROKER_URL.
+          # review. Inputs (env): BASE_SHA, HEAD_SHA, EVENT_HEAD_REF, TIER, LINES, FILES, BUMP, PROVIDERS
+          # (variable SHIPYARD_REVIEW_PROVIDERS, the kill switch), SHIPYARD_REVIEW_BROKER_TOKEN,
+          # SHIPYARD_REVIEW_BROKER_URL.
           set -euo pipefail
 
           # The broker is the review environment's SHIPYARD_REVIEW_BROKER_URL, the one the source action uses. The bearer
@@ -712,7 +716,7 @@ jobs:
                 codex = ENVIRON["EVENT_HEAD_REF"] ~ /^(chunk\/)?codex[-\/].+/
               }
               tolower($0) ~ /^claude([[:blank:]]+[a-z0-9][a-z0-9.-]*)*[[:blank:]]+<noreply@anthropic\.com>$/ { claude = 1 }
-              tolower($0) ~ /^codex[[:blank:]]+<codex@openai\.com>$/ { codex = 1 }
+              tolower($0) ~ /^codex[[:blank:]]+<codex@users\.noreply\.github\.com>$/ { codex = 1 }
               END { print (claude && codex ? "conflict" : claude ? "claude" : codex ? "codex" : "unknown") }
             '); then
             echo "::error::cannot read PR writer history"

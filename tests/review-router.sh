@@ -247,7 +247,7 @@ tree="$(git -C "$route_repo" mktree < /dev/null)" || exit 1
 route_commit() {
   git -C "$route_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree "$tree" -m edit "$@"
 }
-codex_trailer="Co-authored-by: Codex <codex@openai.com>"
+codex_trailer="Co-authored-by: Codex <codex@users.noreply.github.com>"
 claude_trailer="Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>"
 route_base="$(route_commit -m "$codex_trailer")" || exit 1
 route_head="$(route_commit -p "$route_base")" || exit 1
