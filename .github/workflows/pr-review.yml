@@ -646,9 +646,9 @@ jobs:
           SHIPYARD_REVIEW_BROKER_URL: ${{ vars.SHIPYARD_REVIEW_BROKER_URL }}
         run: |
           # BEGIN TESTABLE REVIEW ROUTER
-          # Writes `writer` from the branch and non-merge co-author trailers. A known writer (claude or codex)
-          # comes last among eligible reviewers. `writer=unknown` keeps quota routing. Conflicting hints set
-          # `writer=conflict` and fail with both slots set to `none` before calling the broker.
+          # Writes `writer` from the branch and non-merge co-author trailers. A single writer (claude or codex)
+          # comes last among eligible reviewers. Hints for both families (`writer=mixed`) or neither
+          # (`writer=unknown`) keep quota order.
           # Writes the allowed reviewers in routing order as `first` and `second` (a
           # provider or none), `last_resort` (true when `first` has no proven headroom), `usage` (first's state),
           # `claude_usage` and `codex_usage` (each provider's own state, unknown when not reported or disabled)
@@ -717,13 +717,9 @@ jobs:
               }
               tolower($0) ~ /^claude([[:blank:]]+[a-z0-9][a-z0-9.-]*)*[[:blank:]]+<noreply@anthropic\.com>$/ { claude = 1 }
               tolower($0) ~ /^codex[[:blank:]]+<codex@users\.noreply\.github\.com>$/ { codex = 1 }
-              END { print (claude && codex ? "conflict" : claude ? "claude" : codex ? "codex" : "unknown") }
+              END { print (claude && codex ? "mixed" : claude ? "claude" : codex ? "codex" : "unknown") }
             '); then
             echo "::error::cannot read PR writer history"
-            exit 1
-          fi
-          if [ "$writer" = conflict ]; then
-            route none none false unknown "conflicting writer hints"
             exit 1
           fi
 
@@ -775,7 +771,7 @@ jobs:
             | (map(select(.state == "headroom" or .state == "low")) | sort_by(.max, .p))
               + (map(select(.state == "unknown")) | sort_by(.p))
               + map(select(.state == "exhausted"))
-            | if $writer != "unknown" then sort_by(.p == $writer) else . end
+            | if $writer == "claude" or $writer == "codex" then sort_by(.p == $writer) else . end
             | .[]
           ' "$tmp/usage" > "$tmp/rows"
 

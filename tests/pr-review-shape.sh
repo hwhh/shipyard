@@ -404,6 +404,7 @@ sticky_writer() {
     grep -qxF "Writer: $1" "$TMP/gh.log"
 }
 check "sticky: known writer alongside actual reviewer" sticky_writer claude
+check "sticky: mixed writers are explicit" sticky_writer mixed
 check "sticky: unknown writer is explicit" sticky_writer unknown
 check "sticky: Codex reviewing a Codex writer labels fallback and actual usage" \
   sticky_says "Codex (low headroom) — same-family fallback" PROVIDER=codex WRITER=codex CLAUDE_USAGE=headroom CODEX_USAGE=low

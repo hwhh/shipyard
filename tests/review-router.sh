@@ -400,15 +400,14 @@ has "router: unknown writer in the job summary" "$TMP/summary" "- writer: unknow
 has "router: unknown writer for the sticky" "$TMP/route.out" "writer=unknown"
 result "router: hints remain data" "$([ ! -e "$TMP/MARK" ] && ! grep -q MARK "$TMP/route.log" "$TMP/route.out" "$TMP/summary" && echo 1)" "raw hint leaked or executed"
 
+route "Codex branch and Claude trailer keep quota order" codex claude false "$prefer_codex" HEAD_SHA="$follow_up" EVENT_HEAD_REF=codex/task
+has "router: mixed branch and trailer in the job summary" "$TMP/summary" "- writer: mixed"
+has "router: mixed branch and trailer for the sticky" "$TMP/route.out" "writer=mixed"
 both="$(route_commit -p "$claude_commit" -m "$codex_trailer")"
-for head in "$claude_commit" "$both"; do
-  ref=codex/task
-  [ "$head" != "$both" ] || ref=ordinary
-  run_router "$prefer_codex" HEAD_SHA="$head" EVENT_HEAD_REF="$ref"
-  result "router: conflicting writers block both slots" "$([ "$rstatus" -ne 0 ] && [ ! -e "$TMP/curl.args" ] &&
-    [ "$(output writer "$TMP/route.out")" = conflict ] && [ "$(output first "$TMP/route.out")" = none ] &&
-    [ "$(output second "$TMP/route.out")" = none ] && echo 1)" "conflict did not stop routing"
-done
+route "mixed trailers keep quota order" claude codex false "$prefer_claude" HEAD_SHA="$both"
+has "router: mixed trailers for the sticky" "$TMP/route.out" "writer=mixed"
+route "mixed trailers cannot enable a disabled provider" codex none false "$prefer_claude" HEAD_SHA="$both" PROVIDERS=codex
+
 for bad in BASE_SHA= HEAD_SHA=HEAD BASE_SHA=--all HEAD_SHA=0000000000000000000000000000000000000000 HEAD_SHA="$tree"; do
   run_router "$prefer_claude" "$bad" EVENT_HEAD_REF=codex/task
   result "router: bad revision or failed walk blocks" "$([ "$rstatus" -ne 0 ] && [ ! -s "$TMP/route.out" ] && [ ! -e "$TMP/curl.args" ] && echo 1)" "routed without history"
