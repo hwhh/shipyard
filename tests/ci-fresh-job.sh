@@ -32,6 +32,11 @@ echo x >> "$S/sleeps"
 [ "$(wc -l < "$S/sleeps")" -lt 200 ] || { touch "$S/unknown"; exit 1; }
 exec /bin/sleep 0.03
 SH
+cat > "$T/bin/lscpu" <<'SH'
+#!/usr/bin/env bash
+[[ $* == "-p=CPU --online" ]] || exit 1
+printf '%s\n' '# CPU' 0 2 4 6 8 10
+SH
 cat > "$T/bin/id" <<'SH'
 #!/usr/bin/env bash
 [ "$*" = -u ] && echo "${FAKE_UID:-1000}"
@@ -254,7 +259,8 @@ chmod +x "$T/bin/"* "$T/clock"
 export VM_IMAGE=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 
 vm_claim() {
-  jq --arg label "${1:-ci-fresh-vm}" '.runner_label = $label' "$CLAIM/claim.json" > "$CLAIM/new"
+  jq --arg label "${1:-ci-fresh-vm}" 'del(.cpu_ids) | .runner_label = $label |
+    if $label == "ci-deploy-vm-02" then .cpus=2 | .memory_gib=4 else . end' "$CLAIM/claim.json" > "$CLAIM/new"
   mv "$CLAIM/new" "$CLAIM/claim.json"
   echo "$VM_IMAGE" > "$FRESH_CFG_DIR/vm-image"
 }
@@ -266,7 +272,8 @@ reset() {
   : > "$CALLS"; : > "$T/out"; touch "$S/job_done"
   install -m 600 "$T/queue-app.pem" "$FRESH_CFG_DIR/queue-app.pem"
   echo '{"client_id":"IvTest","installation_id":7}' > "$FRESH_CFG_DIR/queue-app.json"
-  jq -nc --arg r "$REPO" --arg n "$NAME" '{repository:$r,name:$n,job_id:123,run_id:99,attempt:1}' > "$CLAIM/claim.json"
+  jq -nc --arg r "$REPO" --arg n "$NAME" \
+    '{repository:$r,name:$n,job_id:123,run_id:99,attempt:1,cpus:4,memory_gib:6,cpu_ids:[0,2,6,10]}' > "$CLAIM/claim.json"
   unset FAKE_UID FAKE_LIST_FAIL FAKE_INVENTORY FAKE_JIT FAKE_LABEL FAKE_LIST_REG_FAIL FAKE_DELETE_REG_FAIL FAKE_DELETE_REG_IGNORED FAKE_POST_DELETE_LIST_FAIL \
     FAKE_FAIL_CMD FAKE_LEASE FAKE_SETTLE_FAIL FAKE_PULL_FAIL FAKE_PULL_BIG FAKE_HEAD_FAIL FAKE_STOP_FAIL_RE FAKE_TICK FAKE_CACHE
 }
@@ -308,7 +315,7 @@ check "JIT request" test "$(jq -c '[.name,.runner_group_id,.labels,.work_folder]
 LABEL_POST="gh api -X POST repos/$REPO/actions/runners/4242/labels --input -"
 check "custom label added before guest exists" before "$LABEL_POST" "incus init"
 check "custom label removed on withdrawal" has "api -X DELETE repos/$REPO/actions/runners/4242/labels/ci-fresh"
-check "limited guest" has "incus init shipyard-fresh $NAME --no-profiles -s ci -c boot.autostart=false -c limits.cpu=4 -c limits.memory=2GiB -c security.idmap.isolated=true -c security.nesting=false -c raw.lxc=lxc.proc.oom_score_adj=1000 -c user.shipyard.repository=$REPO"
+check "limited guest" has "incus init shipyard-fresh $NAME --no-profiles -s ci -c boot.autostart=false -c limits.cpu=0,2,6,10 -c limits.memory=6GiB -c security.idmap.isolated=true -c security.nesting=false -c raw.lxc=lxc.proc.oom_score_adj=1000 -c user.shipyard.repository=$REPO"
 check "limited root" has "incus config device set $NAME root size=10GiB"
 check "isolated nic" has "incus config device add $NAME eth0 nic network=ci-fresh0 security.mac_filtering=true security.ipv4_filtering=true security.port_isolation=true"
 check "guest user" has "incus exec $NAME --user 1000 --group 1000 --cwd /home/runner --env HOME=/home/runner -- /usr/local/bin/shipyard-jit-run"
@@ -346,7 +353,9 @@ check "VM settled with the cache up" ok
 check "VM lane neither probes nor gets the fresh-bridge registry" lacks "198.51.100.1:8888"
 
 echo "invalid input, stale service startup, and ownership"
-for field in '.repository="../other"' '.repository="hwhh/.."' '.job_id=0' '.run_id="99"' '.attempt=false' '.name="fresh-pool-999-aabbcc"'; do
+for field in '.repository="../other"' '.repository="hwhh/.."' '.job_id=0' '.run_id="99"' '.attempt=false' \
+  '.name="fresh-pool-999-aabbcc"' 'del(.cpu_ids)' '.cpu_ids=4' '.cpu_ids=[0,2,4]' '.cpu_ids=[0,2,4,4]' \
+  '.cpu_ids=[0,2,4,7]' '.cpu_ids=[0,2,4,true]' '.cpu_ids=[0,2,4,"6"]' '.cpus=8' '.memory_gib=2'; do
   reset; jq "$field" "$CLAIM/claim.json" > "$S/bad"; mv "$S/bad" "$CLAIM/claim.json"
   script run; check "$field refused" held; check "no side effects" test ! -s "$CALLS"
 done
@@ -354,7 +363,8 @@ reset; chmod 0755 "$CLAIM"; script run; check "shared claim refused" held; check
 reset; chmod 0666 "$CLAIM/claim.json"; script run; check "untrusted claim refused" held
 reset; mv "$CLAIM/claim.json" "$S/outside"; ln -s "$S/outside" "$CLAIM/claim.json"; script run; check "symlink refused" held
 reset; export FAKE_UID=0; script run; check "root refused" held
-reset; script recover; check "unstarted claim recovered" ok; script run; check "delayed unit cannot mint" lacks generate-jitconfig
+reset; jq 'del(.cpu_ids) | .memory_gib=2' "$CLAIM/claim.json" > "$S/legacy"; mv "$S/legacy" "$CLAIM/claim.json"
+script recover; check "unstarted legacy claim recovered" ok; script run; check "delayed unit cannot mint" lacks generate-jitconfig
 rm -rf "$CLAIM"; script run; check "removed claim stays removed" test ! -e "$CLAIM"
 reset; guest "$NAME" Running other/repo; started; script recover
 check "foreign guest held" held; check "foreign guest untouched" lacks "incus stop"

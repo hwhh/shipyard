@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Admit repo-local ephemeral review runners from a single host-wide queue."""
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from datetime import datetime
 import fcntl
 import json
@@ -46,7 +46,7 @@ GIB = 1024**3
 UNIT = "shipyard-"
 IDENTITY = ("repository", "job_id", "run_id", "attempt")
 # CPU count, memory GiB and disk GiB for workers admitted by this host.
-GUEST_LIMITS = {"ci-deploy-vm-02": (2, 4, 24)} if DEPLOY else {"ci-fresh": (4, 2, 10), "ci-fresh-vm": (4, 6, 24)}
+GUEST_LIMITS = {"ci-deploy-vm-02": (2, 4, 24)} if DEPLOY else {"ci-fresh": (4, 6, 10), "ci-fresh-vm": (4, 6, 24)}
 
 
 class AbsentRegistrations(NamedTuple):
@@ -281,9 +281,16 @@ def read_claims():
         require(type(cpus) is int and cpus in valid_cpus, "unknown CPU reservation")
         claim["cpus"] = cpus
         memory = row.get("memory_gib", 2 if DEPLOY else 4)
-        valid_mem = (2, 4) if DEPLOY else (2, 3, 4) if label == "ci-fresh" else (3, 4, 6)
+        valid_mem = (2, 4) if DEPLOY else (2, 3, 4, 6) if label == "ci-fresh" else (3, 4, 6)
         require(type(memory) is int and memory in valid_mem, "unknown memory reservation")
         claim["memory_gib"] = memory
+        if "cpu_ids" in row or (label == "ci-fresh" and memory == 6):
+            ids = row.get("cpu_ids")
+            require(label == "ci-fresh" and (cpus, memory) == GUEST_LIMITS[label][:2]
+                    and isinstance(ids, list) and len(ids) == cpus
+                    and all(type(i) is int and i >= 0 for i in ids) and len(set(ids)) == cpus,
+                    "invalid CPU assignment")
+            claim["cpu_ids"] = ids
         name = row.get("name")
         require(name == path.name and re.fullmatch(rf"{PREFIX}{claim['job_id']}-[0-9a-f]{{6}}", name),
                 "claim name mismatch")
@@ -339,10 +346,12 @@ def start(name, action):
         print(f"{name}: {action} launch unconfirmed", file=sys.stderr)
 
 
-def admit(job):
+def admit(job, cpu_ids):
     name = f"{PREFIX}{job['job_id']}-{secrets.token_hex(3)}"
     path = Path(tempfile.mkdtemp(prefix=".staged-", dir=JOBS))
     cpus, memory_gib, _ = GUEST_LIMITS[job["runner_label"]]
+    if cpu_ids:
+        job = dict(job, cpu_ids=cpu_ids)
     with (path / "claim.json").open("x") as f:
         json.dump(dict(job, name=name, cpus=cpus, memory_gib=memory_gib), f)
         f.flush()
@@ -398,7 +407,15 @@ def guest_disk_usage(claims, guests):
     return total
 
 
-def available_labels():
+def online_cpus():
+    rows = [s for s in output("lscpu", "-p=CPU", "--online").splitlines() if not s.startswith("#")]
+    require(rows and all(re.fullmatch(r"[0-9]+", s) for s in rows), "invalid online CPUs")
+    ids = sorted(map(int, rows))
+    require(len(set(ids)) == len(ids), "duplicate online CPUs")
+    return ids
+
+
+def available_slots():
     claims = read_claims()
     if any((JOBS / name / "done").is_file() for name in claims):
         units, guests = inventory(claims)
@@ -410,7 +427,8 @@ def available_labels():
     mem = next((s.split() for s in output("free", "-b").splitlines() if s.startswith("Mem:")), [])
     require(len(mem) == 7, "unknown physical or available RAM")
     total, available = int(mem[1]), int(mem[6])
-    physical_cpus = int(output("nproc"))
+    online = [] if DEPLOY else online_cpus()
+    physical_cpus = int(output("nproc")) if DEPLOY else len(online)
     cpus = physical_cpus * CPU_OVERCOMMIT
     rollout_cpus = physical_cpus * ROLLOUT_CPU_OVERCOMMIT
     disk_rows = output("df", "-B1", "--output=avail", "/").splitlines()
@@ -429,13 +447,20 @@ def available_labels():
         rollout_cpus -= claim["cpus"]
         mem_gib -= claim["memory_gib"]
         disk_gib -= GUEST_LIMITS[claim["runner_label"]][2]
-    slots = set()
+    # Only explicit assignments identify which CPUs a claim uses. All claims still count against both budgets.
+    usage = Counter(i for claim in claims.values() for i in claim.get("cpu_ids", ()))
+    slots = {}
     for label, (cpu, mem_need, size) in GUEST_LIMITS.items():
         if mem_gib >= mem_need and disk_gib >= size:
+            ids = []
+            if label == "ci-fresh":
+                if len(online) < cpu:
+                    continue
+                ids = sorted(online, key=usage.__getitem__)[:cpu]
             if cpus >= cpu:
-                slots.add((label, False))
+                slots[label, False] = ids
             if rollout_cpus >= cpu:
-                slots.add((label, True))
+                slots[label, True] = ids
     return slots
 
 
@@ -531,7 +556,7 @@ def reconcile_host(roster):
 
 def capacity_hint():
     try:
-        return available_labels()
+        return available_slots()
     except OBSERVATION_ERRORS as exc:
         print(exc if isinstance(exc, Unknown) else "host capacity unknown", file=sys.stderr, flush=True)
         return None
@@ -554,7 +579,7 @@ def admit_candidates(jobs, candidates, claims, available, admission_capacity, de
     # for its label is admitted as soon as that label fits again.
     while remaining:
         if available is None:
-            available = admission_capacity() or set()
+            available = admission_capacity() or {}
         index = next((i for i in remaining if (turns[i][1], classes[i]) in available), None)
         if index is None or time.monotonic() >= deadline:
             break
@@ -571,7 +596,7 @@ def admit_candidates(jobs, candidates, claims, available, admission_capacity, de
                     key = other
                     break
         remaining.remove(index)
-        admit(pending[key].popleft())
+        admit(pending[key].popleft(), available[key[1], classes[index]])
         represented.add(key)
         available = None  # Recheck host pressure after each new reservation.
     for index in remaining:
@@ -579,13 +604,13 @@ def admit_candidates(jobs, candidates, claims, available, admission_capacity, de
         blocked[repo].add((label, classes[index]))
 
 
-def scan(reader, roster, selected, claims, units, *, waiting_only=(), admission_capacity=available_labels):
+def scan(reader, roster, selected, claims, units, *, waiting_only=(), admission_capacity=available_slots):
     # A full host only needs remote data for workers whose own repo is due.
     # An unknown hint falls through to normal reconciliation and admission checks.
     claimed = {claim["repository"] for claim in claims.values()}
     deferred = (set(selected) - claimed).union(waiting_only)
     blocked = defaultdict(set)
-    if deferred and capacity_hint() == set():
+    if deferred and capacity_hint() == {}:
         all_slots = {(label, is_rollout) for label in GUEST_LIMITS for is_rollout in (False, True)}
         blocked.update((repo, set(all_slots)) for repo in deferred)
         selected = [repo for repo in selected if repo not in deferred]
@@ -600,7 +625,7 @@ def scan(reader, roster, selected, claims, units, *, waiting_only=(), admission_
         if job["repository"] in queued:
             queued[job["repository"]].append(job)
     if not retry:
-        admit_candidates(jobs, candidates, claims, set() if deferred else None,
+        admit_candidates(jobs, candidates, claims, {} if deferred else None,
                          admission_capacity, deadline, blocked, rollout)
     return waiting, blocked, unavailable, retry, queued
 
@@ -652,9 +677,9 @@ def serve(reader, roster, stall):
             ready = {r for r in scheduled if now >= retry_after.get(r, 0)}
             if not ready and blocked and now >= max(capacity_at, limited_until):
                 capacity_at = now + CAPACITY_RECHECK
-                available = capacity_hint() or set()
+                available = capacity_hint() or {}
                 ready.update(r for r, labels in blocked.items()
-                             if labels & available and now >= retry_after.get(r, 0))
+                             if labels & available.keys() and now >= retry_after.get(r, 0))
 
             # Reap settled workers promptly and periodically recover an interrupted
             # worker even if it exited before writing its completion marker.

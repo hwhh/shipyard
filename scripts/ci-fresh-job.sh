@@ -31,8 +31,8 @@ open_claim() {
   # Linux/BSD flock belongs to the open file description; fd 9 stays open in this shell.
   # Pin the directory itself so a late worker cannot create files in a removed claim.
   exec 9< .
-  python3 - <<'PY' || die "claim locked, malformed, or not privately owned"
-import fcntl, json, os, re, stat
+  cpu_ids=$(python3 - "$2" <<'PY'
+import fcntl, json, os, re, stat, subprocess, sys
 
 fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
 directory = os.fstat(9)
@@ -52,7 +52,20 @@ if (not isinstance(c, dict) or
     c["repository"].split("/")[1] in (".", "..") or
     not re.fullmatch(rf"{prefix}-pool-{c['job_id']}-[0-9a-f]{{6}}", c.get("name", ""))):
     raise SystemExit(1)
+if sys.argv[1] == "run" and label == "ci-fresh":
+    ids = c.get("cpu_ids")
+    if (not isinstance(ids, list) or len(ids) != 4 or
+        not all(type(i) is int and i >= 0 for i in ids) or len(set(ids)) != 4 or
+        any(type(c.get(k)) is not int for k in ("cpus", "memory_gib")) or
+        c["cpus"] != 4 or c["memory_gib"] != 6):
+        raise SystemExit(1)
+    rows = subprocess.check_output(["lscpu", "-p=CPU", "--online"], text=True, timeout=30)
+    online = {s for s in rows.splitlines() if not s.startswith("#")}
+    if not all(str(i) in online for i in ids):
+        raise SystemExit(1)
+    print(",".join(map(str, ids)))
 PY
+  ) || die "claim locked, malformed, or not privately owned"
   repo=$(jq -r .repository claim.json)
   name=$(jq -r .name claim.json)
   label=$(jq -r '.runner_label // "ci-fresh"' claim.json)
@@ -397,7 +410,8 @@ run() {
       -c boot.autostart=false -c "limits.cpu=$vm_cpus" -c "limits.memory=$vm_memory" \
       -c "user.shipyard.repository=$repo" < /dev/null
   else
-    incus init shipyard-fresh "$name" --no-profiles -s ci -c boot.autostart=false -c limits.cpu=4 -c limits.memory=2GiB \
+    incus init shipyard-fresh "$name" --no-profiles -s ci -c boot.autostart=false \
+      -c "limits.cpu=$cpu_ids" -c limits.memory=6GiB \
       -c security.idmap.isolated=true -c security.nesting=false -c raw.lxc=lxc.proc.oom_score_adj=1000 \
       -c "user.shipyard.repository=$repo" < /dev/null
     incus config device set "$name" root size=10GiB < /dev/null
@@ -439,7 +453,7 @@ case ${1:-} in
   run|recover)
     [ "$#" = 2 ] || die "usage: $1 CLAIMDIR"
     [ "$(id -u)" != 0 ] || die "run as the unprivileged worker account"
-    open_claim "$2"
+    open_claim "$2" "$1"
     [ ! -f "done" ] || exit 0
     boot=$(clock boot) && [[ $boot =~ ^[A-Za-z0-9-]+$ ]] || die "host boot identity unavailable"
     if [ "$1" = run ]; then run
