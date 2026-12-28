@@ -475,10 +475,11 @@ GitHub retry deadline pauses discovery across the pool for its full duration.
 shared queue binary, and starts one independent systemd user service per admitted guest. Restarting
 the dispatcher leaves those services running. Each claim records the repository, job and guest before
 registration. Older claims keep their previous CPU and memory reservations until their workers exit.
-For each new `ci-fresh` container the dispatcher records four distinct online CPU IDs, choosing
-those with the fewest outstanding assignments. The worker checks that all four are still online
+For each new `ci-fresh` container the dispatcher records four distinct online CPU IDs. It spreads
+them across physical cores where possible and prefers threads with fewer outstanding assignments.
+The worker checks that all four are still online
 before registration and passes the explicit list to Incus so sibling starts and exits leave the
-container's CPU set stable. Each container has a 6 GiB memory limit and a 10 GiB disk limit. The worker
+container's CPU set stable. Each new container has a 4 GiB memory limit and a 10 GiB disk limit. The worker
 keeps the isolated idmap and port-filtered NIC on `ci-fresh0`. After the runner exits, the worker
 stops the guest, settles any matching Codex lease and verifies removal of the guest and its registration.
 A recovery failure keeps the claim visible and charged until it can be reconciled.
@@ -492,7 +493,7 @@ before routing VM work. The worker refuses a mutable image reference or an uniso
 Install the matching queue reader and worker as one release, verify an end-to-end Docker job and
 its cleanup, then switch the caller workflow.
 Before each admission, the dispatcher reserves 3 GiB of host headroom and each outstanding claim's
-memory limit (6 GiB for `ci-fresh` and `ci-fresh-vm`, 4 GiB for `ci-deploy-vm-02`) from the
+memory limit (4 GiB for new `ci-fresh` and `ci-deploy-vm-02` guests, 6 GiB for `ci-fresh-vm`) from the
 kernel's reported `MemAvailable`. It charges running guests the same amount as starting guests
 because their memory use can change between samples. CPU and disk also bound admissions. The
 fresh lane counts each host CPU twice for developer jobs because vCPUs are time-shared, while
@@ -527,9 +528,9 @@ repository on stdin, one per invocation. After every check passes, point
 `templates/shipyard-fresh-pool.service` in `~sysmgr/.config/systemd/user/`, have an administrator
 enable lingering with `loginctl enable-linger sysmgr`, and run `systemctl --user daemon-reload`
 as sysmgr. For an upgrade, restart the dispatcher after switching the symlink. Running workers
-keep their original scripts and configuration in independent units. Before rolling back to a
-dispatcher that only accepts 2–4 GiB container claims, drain the fresh pool with the current
-release until no claims remain.
+keep their original scripts and configuration in independent units. Before rolling back to #9
+or an earlier dispatcher, drain the fresh pool with the current release until no claims remain.
+The #9 dispatcher requires 6 GiB for pinned containers and rejects new 4 GiB pinned claims.
 
 The queue reader marks jobs requesting exactly `[self-hosted, ci-fresh-vm]` with
 `runner_label: ci-fresh-vm`. Container jobs requesting `[self-hosted, ci-fresh]`
