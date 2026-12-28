@@ -86,10 +86,10 @@ elif name == "gh" and args == ["--version"]:
     sys.exit(127 if s.get("gh_broken") else 0)
 elif name == "nproc" and not args:
     print(s.get("cpus", 20))
-elif name == "lscpu" and args == ["-p=CPU", "--online"]:
-    print("# CPU")
-    for cpu in s.get("online", range(s.get("cpus", 20))):
-        print(cpu)
+elif name == "lscpu" and args == ["-p=CPU,CORE", "--online"]:
+    print("# CPU,Core")
+    for row in s.get("online", [f"{i},{i}" for i in range(s.get("cpus", 20))]):
+        print(row)
 elif name == "incus" and args == ["list", "--format", "json"]:
     if s.pop("allocate_guest_memory", False):
         s["guests"][0]["state"]["memory"]["usage"] = 6 * gb
@@ -272,15 +272,15 @@ else:
     state.pop("gh_broken")
 
     # Two siblings receive disjoint CPUs before either guest boots, even with gaps in the host IDs.
-    online = [0, 2, 4, 7, 9, 11, 12, 17]
-    state.update(mem_gib=15, online=online, queue=[job(a,10), job(a,11), job(b,20)])
+    online = ["17,10", "0,3", "2,3", "4,7", "7,7", "9,9", "11,10", "12,9"]
+    state.update(mem_gib=11, online=online, queue=[job(a,10), job(a,11), job(b,20)])
     call()
     first, second = (claims()[n] for n in (10,11))
     assert len(claims()) == len(launches()) == 2
     first_claim = json.loads((first / "claim.json").read_text())
     second_claim = json.loads((second / "claim.json").read_text())
-    assert first_claim["cpu_ids"] == online[:4] and second_claim["cpu_ids"] == online[4:]
-    assert first_claim["memory_gib"] == second_claim["memory_gib"] == 6
+    assert first_claim["cpu_ids"] == [0,4,9,11] and second_claim["cpu_ids"] == [2,7,12,17]
+    assert first_claim["memory_gib"] == second_claim["memory_gib"] == 4
     call()  # a new CLI process must attach to the two live units
     assert len(launches()) == 2
     assert len(json.loads(call("status", code=1))["charged"]) == 2
@@ -416,23 +416,26 @@ else:
         complete(path)
     call("drain")
     assert not claims() and len(launches()) == before
-    # A fresh container needs four distinct online CPUs and 6 GiB above the host reserve.
-    state.update(mem_gib=8, disk_gib=100, queue=[job(a,11), job(a,12)])
+    # A fresh container needs four distinct online CPUs and 4 GiB above the host reserve.
+    state.update(mem_gib=6, disk_gib=100, queue=[job(a,11), job(a,12)])
     call()
     assert not claims()
-    state.update(mem_gib=9, online=[0, 2, 4])
+    state.update(mem_gib=7, online=["0,1", "2,1", "4,2"])
     call()
     assert not claims()
-    for bad in ([], [0, 2, 4, 4], [0, 2, 4, "bad"]):
-        state["online"] = bad
+    for bad in ([], ["4,1", "04,2"], ["6"], ["6,"], ["6,-1"], ["bad,1"], ["6,1,2"]):
+        state["online"] = ["0,1", "2,1", "4,1", "5,1"] + bad if bad else []
         call(code=2)
         assert not claims()
-    state.pop("online")
+    state["online"] = ["0,1", "2,1", "4,1", "5,1"]
     call()
     assert set(claims()) == {11}
     claim_file = claims()[11] / "claim.json"
     valid = json.loads(claim_file.read_text())
-    for bad in ({"cpu_ids": [0, 1, 2, 2]}, {"cpu_ids": [0, 1, 2, True]}, {"memory_gib": 5}):
+    assert valid["cpu_ids"] == [0,2,4,5]
+    state.pop("online")
+    for bad in ({"cpu_ids": [0, 1, 2, 2]}, {"cpu_ids": [0, 1, 2, True]}, {"memory_gib": 5},
+                {"memory_gib": 6, "cpu_ids": None}, {"cpus": 8, "cpu_ids": list(range(8))}):
         claim_file.write_text(json.dumps({**valid, **bad}))
         call(code=2)
     claim_file.write_text(json.dumps(valid))
@@ -462,7 +465,7 @@ else:
     # GitHub assigned a sibling to the first VM, leaving its older prompt queued.
     # Give the same repo's waiting container a turn when a single slot remains.
     vm = {**job(a,10), "runner_label":"ci-fresh-vm"}
-    state.update(cpus=32, mem_gib=15, queue=[vm])
+    state.update(cpus=32, mem_gib=13, queue=[vm])
     call()
     active_vm = claims()[10]
     (active_vm / "runner-id").write_text("125")
@@ -476,7 +479,7 @@ else:
         complete(path)
     call("drain")
     # Disk fits another container (10 GiB) but not a VM (24 GiB): the waiting VM cannot take the turn.
-    state.update(cpus=32, mem_gib=15, disk_gib=30, queue=[job(a,10)])
+    state.update(cpus=32, mem_gib=11, disk_gib=30, queue=[job(a,10)])
     call()
     busy_container = claims()[10]
     (busy_container / "runner-id").write_text("126")
@@ -507,7 +510,7 @@ else:
     assert set(claims()) == {10}, "rollout jobs keep creation order among themselves"
     complete(claims()[10])
     call("drain")
-    state.update(mem_gib=15, queue=[{**job(a,10), **rollout}, job(b,20)])
+    state.update(mem_gib=11, queue=[{**job(a,10), **rollout}, job(b,20)])
     call()
     assert set(claims()) == {10,20}, "two slots admit both classes"
     assert "rollout" not in json.loads((claims()[10] / "claim.json").read_text())
@@ -524,7 +527,7 @@ else:
         call(code=2)
         assert not claims()
     # The class exchange never moves a rollout turn ahead of a developer turn.
-    state.update(mem_gib=15, queue=[job(a,10)])
+    state.update(mem_gib=13, queue=[job(a,10)])
     call()
     active_fresh = claims()[10]
     (active_fresh / "runner-id").write_text("126")
@@ -537,7 +540,7 @@ else:
     call("drain")
     state["runners"] = {}
     # A developer VM job skipped for disk is reconsidered once the next capacity read fits it.
-    state.update(mem_gib=15, disk_gib=18, disk_after_launch=100,
+    state.update(mem_gib=13, disk_gib=18, disk_after_launch=100,
                  queue=[{**job(a,10), "runner_label":"ci-fresh-vm"}, job(b,20), {**job(a,30), **rollout}])
     call()
     assert set(claims()) == {10,20}, "the developer VM job beats a rollout job once its label fits"
@@ -578,7 +581,7 @@ else:
         complete(path)
     call("drain")
     state["runners"] = {}
-    # Two old 4-CPU, 2 GiB claims leave exactly 6 GiB above the host reserve for one new worker.
+    # Two old 4-CPU, 2 GiB claims leave exactly 4 GiB above the host reserve for one new worker.
     state.update(cpus=10, mem_gib=15, disk_gib=100, queue=[job(a,10), job(a,11)])
     call()
     old = [path / "claim.json" for path in claims().values()]
@@ -587,7 +590,7 @@ else:
         del record["cpu_ids"]
         record["memory_gib"] = 2
         path.write_text(json.dumps(record))
-    state.update(mem_gib=13, queue=state["queue"] + [job(b,20), job(b,21)])
+    state.update(mem_gib=11, queue=state["queue"] + [job(b,20), job(b,21)])
     call()
     assert set(claims()) == {10,11,20}
     for path in jobs.iterdir():
@@ -600,7 +603,7 @@ else:
     for path in old:
         record = json.loads(path.read_text())
         assert record.pop("cpus") == 4
-        assert record.pop("memory_gib") == 6
+        assert record.pop("memory_gib") == 4
         del record["cpu_ids"]
         path.write_text(json.dumps(record))
     state["queue"] += [job(b,20), job(b,21), job(b,22)]
@@ -626,34 +629,46 @@ else:
     for path in jobs.iterdir():
         complete(path)
     call("drain")
-    # 27 GiB available holds four 6 GiB starting container reservations and 3 GiB of headroom.
-    state.update(mem_gib=27, disk_gib=100,
-                 queue=[job(a,10),job(a,11),job(a,12),job(b,20),job(b,21)])
-    state["memory_after_launch"] = 2
-    call()
-    assert set(claims()) == {10}  # Recheck live pressure between admissions in the same batch.
-    state.update(mem_gib=27, cpus=4)
-    call()
-    assert set(claims()) == {10,11}  # Four vCPUs per guest, host CPUs counted twice.
-    state["cpus"] = 20
-    call()
-    active = claims()
-    assert set(active) == {10,11,12,20}
-    call()
-    assert claims() == active  # All four are charged before any guest boots.
-    state["mem_gib"] = 2
-    call()
-    assert claims() == active and all(not (p/"withdraw").exists() for p in active.values())
-
-    print("capacity: four starting claims at 27 GiB available; pressure kept all four")
-
+    # Three live claims survive a dispatcher restart at their original charge.
+    # Eight SMT pairs and four single-thread cores, with the siblings listed together.
+    topology = [f"{i},{i//2}" for i in range(16)] + [f"{i},{i-8}" for i in range(16,20)]
+    for charge, threshold in ((6,25), (4,19)):
+        state.update(mem_gib=15, disk_gib=100, online=topology,
+                     queue=[job(a,10),job(a,11),job(a,12),job(b,20),job(b,21)])
+        state["memory_after_launch"] = 2
+        call()
+        assert set(claims()) == {10}  # Recheck live pressure between admissions in the same batch.
+        state.update(mem_gib=15, online=topology[:4])
+        call()
+        assert set(claims()) == {10,11}  # Four vCPUs per guest, host CPUs counted twice.
+        state["online"] = topology
+        call()
+        assert set(claims()) == {10,11,12}
+        for path in claims().values():
+            record = json.loads((path/"claim.json").read_text())
+            record["memory_gib"] = charge
+            (path/"claim.json").write_text(json.dumps(record))
+        state["mem_gib"] = threshold-1
+        call()
+        assert set(claims()) == {10,11,12}
+        state["mem_gib"] = threshold
+        call()
+        active = claims()
+        assert set(active) == {10,11,12,20}
+        fourth = json.loads((active[20]/"claim.json").read_text())
+        assert fourth["memory_gib"] == 4
+        assert fourth["cpu_ids"] == [16,17,18,19]
+        state["mem_gib"] = 2
+        call()
+        assert claims() == active and all(not (p/"withdraw").exists() for p in active.values())
+        print(f"capacity: three {charge} GiB claims, fourth admitted at {threshold} GiB")
+        for path in jobs.iterdir():
+            complete(path)
+        call("drain")
+    state.pop("online")
     # Drive the live dispatcher while its independent workers settle and the GitHub queue changes.
-    state["guests"] = []
-    for path in jobs.iterdir():
-        complete(path)
-    call("drain")
     state.update(queue=[job(a,10),job(a,11),job(a,12),job(b,20),job(a,30),job(b,32)],
-                 calls=[], mem_gib=15)
+                 calls=[], mem_gib=11)
     store.write_text(json.dumps(state))
 
     @contextmanager
@@ -793,7 +808,7 @@ else:
     state.clear()
     state.update(prior)
 
-    state.update(queue=main_queue, calls=[], mem_gib=15, disk_gib=100)
+    state.update(queue=main_queue, calls=[], mem_gib=11, disk_gib=100)
     store.write_text(json.dumps(state))
 
     with serving():

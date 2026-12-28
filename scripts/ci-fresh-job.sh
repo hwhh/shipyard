@@ -57,11 +57,12 @@ if sys.argv[1] == "run" and label == "ci-fresh":
     if (not isinstance(ids, list) or len(ids) != 4 or
         not all(type(i) is int and i >= 0 for i in ids) or len(set(ids)) != 4 or
         any(type(c.get(k)) is not int for k in ("cpus", "memory_gib")) or
-        c["cpus"] != 4 or c["memory_gib"] != 6):
+        c["cpus"] != 4 or c["memory_gib"] != 4):
         raise SystemExit(1)
     rows = subprocess.check_output(["lscpu", "-p=CPU", "--online"], text=True, timeout=30)
-    online = {s for s in rows.splitlines() if not s.startswith("#")}
-    if not all(str(i) in online for i in ids):
+    online = [s for s in rows.splitlines() if not s.startswith("#")]
+    if (not all(re.fullmatch(r"[0-9]+", s) for s in online) or
+        len(set(map(int, online))) != len(online) or not all(str(i) in online for i in ids)):
         raise SystemExit(1)
     print(",".join(map(str, ids)))
 PY
@@ -411,7 +412,7 @@ run() {
       -c "user.shipyard.repository=$repo" < /dev/null
   else
     incus init shipyard-fresh "$name" --no-profiles -s ci -c boot.autostart=false \
-      -c "limits.cpu=$cpu_ids" -c limits.memory=6GiB \
+      -c "limits.cpu=$cpu_ids" -c limits.memory=4GiB \
       -c security.idmap.isolated=true -c security.nesting=false -c raw.lxc=lxc.proc.oom_score_adj=1000 \
       -c "user.shipyard.repository=$repo" < /dev/null
     incus config device set "$name" root size=10GiB < /dev/null

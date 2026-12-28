@@ -46,7 +46,7 @@ GIB = 1024**3
 UNIT = "shipyard-"
 IDENTITY = ("repository", "job_id", "run_id", "attempt")
 # CPU count, memory GiB and disk GiB for workers admitted by this host.
-GUEST_LIMITS = {"ci-deploy-vm-02": (2, 4, 24)} if DEPLOY else {"ci-fresh": (4, 6, 10), "ci-fresh-vm": (4, 6, 24)}
+GUEST_LIMITS = {"ci-deploy-vm-02": (2, 4, 24)} if DEPLOY else {"ci-fresh": (4, 4, 10), "ci-fresh-vm": (4, 6, 24)}
 
 
 class AbsentRegistrations(NamedTuple):
@@ -286,7 +286,7 @@ def read_claims():
         claim["memory_gib"] = memory
         if "cpu_ids" in row or (label == "ci-fresh" and memory == 6):
             ids = row.get("cpu_ids")
-            require(label == "ci-fresh" and (cpus, memory) == GUEST_LIMITS[label][:2]
+            require(label == "ci-fresh" and cpus == 4 and memory in (4, 6)
                     and isinstance(ids, list) and len(ids) == cpus
                     and all(type(i) is int and i >= 0 for i in ids) and len(set(ids)) == cpus,
                     "invalid CPU assignment")
@@ -408,10 +408,30 @@ def guest_disk_usage(claims, guests):
 
 
 def online_cpus():
-    rows = [s for s in output("lscpu", "-p=CPU", "--online").splitlines() if not s.startswith("#")]
-    require(rows and all(re.fullmatch(r"[0-9]+", s) for s in rows), "invalid online CPUs")
-    ids = sorted(map(int, rows))
-    require(len(set(ids)) == len(ids), "duplicate online CPUs")
+    cores = {}
+    for row in output("lscpu", "-p=CPU,CORE", "--online").splitlines():
+        if row.startswith("#"):
+            continue
+        require(re.fullmatch(r"[0-9]+,[0-9]+", row), "invalid CPU topology")
+        cpu, core = map(int, row.split(","))
+        require(cpu not in cores, "duplicate online CPUs")
+        cores[cpu] = core
+    require(cores, "missing CPU topology")
+    return cores
+
+
+def choose_cpus(cores, usage, count):
+    # Spread this guest across cores first, then prefer idle threads on less loaded cores.
+    load = Counter()
+    for cpu, core in cores.items():
+        load[core] += usage[cpu]
+    selected = Counter()
+    ids = []
+    for _ in range(count):
+        cpu = min((i for i in cores if i not in ids),
+                  key=lambda i: (selected[cores[i]], usage[i], load[cores[i]], i))
+        ids.append(cpu)
+        selected[cores[cpu]] += 1
     return ids
 
 
@@ -456,7 +476,7 @@ def available_slots():
             if label == "ci-fresh":
                 if len(online) < cpu:
                     continue
-                ids = sorted(online, key=usage.__getitem__)[:cpu]
+                ids = choose_cpus(online, usage, cpu)
             if cpus >= cpu:
                 slots[label, False] = ids
             if rollout_cpus >= cpu:
